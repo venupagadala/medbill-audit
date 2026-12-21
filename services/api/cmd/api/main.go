@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/httpapi"
@@ -21,8 +22,10 @@ import (
 
 const (
 	// The database is reached through a session pooler with few connections.
-	maxDBConns      = 5
-	minSecretLength = 32
+	maxDBConns       = 5
+	statementTimeout = "5s"
+	shutdownTimeout  = 10 * time.Second
+	minSecretLength  = 32
 )
 
 func main() {
@@ -67,19 +70,15 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	config, err := pgxpool.ParseConfig(env["DATABASE_URL"])
+	config, err := poolConfig(env["DATABASE_URL"])
 	if err != nil {
-		// The parser's message can quote the address, password included.
-		return errors.New("DATABASE_URL is not a valid connection string")
+		return err
 	}
-	config.MaxConns = maxDBConns
 	db, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 	waker := httpapi.NewWaker(env["AI_URL"], env["AI_WAKE_SECRET"], log)
-	defer waker.Close()
 
 	server := &http.Server{
 		Addr: ":" + cmp.Or(os.Getenv("PORT"), "8080"),
@@ -109,10 +108,47 @@ func run(log *slog.Logger) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
+		shutdown(server, func() { waker.Close(); db.Close() }, shutdownTimeout, log)
+		return nil
 	}
+}
+
+// shutdown returns within limit. Requests still running then are cut off, which
+// cancels their database work, and resources that will not close are left to the
+// exiting process.
+func shutdown(server *http.Server, release func(), limit time.Duration, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Warn("cutting off requests at shutdown")
+		_ = server.Close()
+	}
+	released := make(chan struct{})
+	go func() {
+		release()
+		close(released)
+	}()
+	select {
+	case <-released:
+	case <-ctx.Done():
+		log.Warn("shutdown limit reached")
+	}
+}
+
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		// The parser's message can quote the address, password included.
+		return nil, errors.New("DATABASE_URL is not a valid connection string")
+	}
+	config.MaxConns = maxDBConns
+	// Set with a statement: a session pooler keeps it for the connection, but may
+	// not pass on a startup parameter.
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET statement_timeout = '"+statementTimeout+"'")
+		return err
+	}
+	return config, nil
 }
 
 func requiredEnv(names ...string) (map[string]string, error) {

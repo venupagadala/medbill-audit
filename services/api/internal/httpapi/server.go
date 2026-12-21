@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,11 @@ import (
 )
 
 const maxBodyBytes = 64 << 10
+
+// How long a request's database work may take, including the wait for a
+// connection. Shorter than the server's write timeout and shutdown limit. A
+// variable so that tests need not wait this long.
+var requestTimeout = 8 * time.Second
 
 // Config holds what the handlers depend on.
 type Config struct {
@@ -92,6 +98,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx) // the log line above reads the route from this copy
 		next.ServeHTTP(recorder, r)
 	})
 }

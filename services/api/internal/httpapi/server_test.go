@@ -189,3 +189,36 @@ func TestLoadSamplesFails(t *testing.T) {
 		})
 	}
 }
+
+func TestARequestGivesUpWhenTheDatabaseIsStuck(t *testing.T) {
+	a := newAPI(t)
+	defer func(limit time.Duration) { requestTimeout = limit }(requestTimeout)
+	requestTimeout = 200 * time.Millisecond
+	// With every connection busy, the request waits for one.
+	for range a.db.Config().MaxConns {
+		conn, err := a.db.Acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+	}
+	status := make(chan int, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		response := httptest.NewRecorder()
+		a.handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, "POST", "/v1/sessions", nil))
+		status <- response.Code
+	}()
+	select {
+	case got := <-status:
+		if got != http.StatusInternalServerError {
+			t.Fatalf("got %d", got)
+		}
+		if !strings.Contains(a.logs.String(), `"route":"POST /v1/sessions"`) {
+			t.Fatalf("the route was not logged: %s", a.logs.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never gave up")
+	}
+}

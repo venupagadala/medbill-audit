@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/testdb"
 )
@@ -61,6 +64,59 @@ func TestRefusesToStartWithoutItsSettings(t *testing.T) {
 					t.Fatal("the service started")
 				}
 			})
+		}
+	}
+}
+
+func TestDatabaseStatementsHaveATimeLimit(t *testing.T) {
+	config, err := poolConfig(testdb.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var limit string
+	if err := db.QueryRow(ctx, `SHOW statement_timeout`).Scan(&limit); err != nil || limit != "5s" {
+		t.Fatalf("got %q %v", limit, err)
+	}
+}
+
+func TestShutdownKeepsToItsLimit(t *testing.T) {
+	stuck, started := make(chan struct{}), make(chan struct{})
+	defer close(stuck)
+	server := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-stuck
+	})}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	requestEnded := make(chan struct{})
+	go func() {
+		if response, err := http.Get("http://" + listener.Addr().String()); err == nil {
+			_ = response.Body.Close()
+		}
+		close(requestEnded)
+	}()
+	<-started
+
+	done := make(chan struct{})
+	go func() {
+		// Releasing the database waits for connections the stuck request holds.
+		shutdown(server, func() { <-stuck }, 100*time.Millisecond, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
+	for name, ended := range map[string]chan struct{}{"shutdown": done, "the stuck request's connection": requestEnded} {
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Fatal(name + " did not end")
 		}
 	}
 }
