@@ -43,6 +43,9 @@ SCENARIOS: tuple[tuple[str, ...] | None, ...] = (
     None,  # no line items
 )
 LONG_BILL_SHARE = 0.2
+MODIFIERS = ("M1", "M2")
+# How often a planted error sits on a line with a modifier, which must not excuse it.
+PLANTED_MODIFIER_SHARE = 0.4
 EOB_SHARE = 0.5
 
 Line = dict[str, Any]
@@ -75,6 +78,14 @@ class _Builder:
     def time(self) -> str:
         return f"{self.rng.randrange(6, 23):02d}:{self.rng.randrange(0, 60, 5):02d}"
 
+    def units(self, code: str) -> int:
+        """Up to three units, never more than a day allows."""
+        return self.rng.randrange(1, min(CODES[code]["maxUnitsPerDay"] or 1, 3) + 1)
+
+    def maybe_mark(self, line: Line) -> None:
+        if self.rng.random() < PLANTED_MODIFIER_SHARE:
+            line["modifiers"] = [self.rng.choice(MODIFIERS)]
+
     def add(
         self, code: str, day: str, units: int = 1, multiple: tuple[float, float] = NORMAL_PRICE
     ) -> Line:
@@ -105,13 +116,16 @@ class _Builder:
         """An exact repeat: same day, time, code, modifiers, units and charge."""
         choice = self.pick(list(CODES))
         assert choice  # noqa: S101 - planted first, while every code is free
-        line = self.add(*choice)
+        line = self.add(*choice, self.units(choice[0]))
+        self.maybe_mark(line)
         self.findings.append(("duplicate_charge", [line, self.copy(line)], line["chargeCents"]))
 
     def high_price(self) -> None:
         choice = self.pick([c for c, entry in CODES.items() if entry["referencePriceCents"]])
         assert choice  # noqa: S101
-        self.findings.append(("high_price", [self.add(*choice, multiple=HIGH_PRICE)], None))
+        line = self.add(*choice, self.units(choice[0]), HIGH_PRICE)
+        self.maybe_mark(line)
+        self.findings.append(("high_price", [line], None))
 
     def pair(self, rules: list[dict[str, Any]]) -> tuple[dict[str, Any], Line, Line] | None:
         options = [
@@ -125,20 +139,25 @@ class _Builder:
         if not options:
             return None
         rule, day = self.rng.choice(options)
-        return rule, self.add(rule["code"], day), self.add(rule["includes"], day)
+        main, included = (
+            self.add(code, day, self.units(code)) for code in (rule["code"], rule["includes"])
+        )
+        return rule, main, included
 
     def code_conflict(self) -> None:
         """Both codes of a rule on one day, with no modifier that would allow it."""
         found = self.pair(RULES)
         assert found  # noqa: S101
-        _, main, included = found
+        rule, main, included = found
+        if not rule["modifierAllowed"]:
+            self.maybe_mark(included)
         self.findings.append(("code_conflict", [main, included], included["chargeCents"]))
 
     def allowed_pair(self) -> None:
         found = self.pair([rule for rule in RULES if rule["modifierAllowed"]])
         if found:
             _, main, included = found
-            included["modifiers"] = [self.rng.choice(["M1", "M2"])]
+            included["modifiers"] = [self.rng.choice(MODIFIERS)]
             reason = "A modifier allows both codes."
             self.must_not_flag.append(("code_conflict", [main, included], reason))
 
@@ -149,7 +168,7 @@ class _Builder:
             return
         line = self.add(*choice)
         twin = self.copy(line)
-        kinds = ["M1", "M2", "time"] if self.timed else ["M1", "M2"]
+        kinds = [*MODIFIERS, "time"] if self.timed else list(MODIFIERS)
         kind = self.rng.choice(kinds)
         if kind != "time":
             twin["modifiers"] = [kind]
@@ -170,8 +189,7 @@ class _Builder:
                 if sum(line["serviceDate"] == day for line in self.lines) >= wanted:
                     break
                 if self.free(code, day):
-                    limit = CODES[code]["maxUnitsPerDay"] or 1
-                    self.add(code, day, self.rng.randrange(1, min(limit, 3) + 1))
+                    self.add(code, day, self.units(code))
 
 
 def _ordered(rng: random.Random, lines: list[Line], layout: Layout) -> list[Line]:

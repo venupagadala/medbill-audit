@@ -183,6 +183,27 @@ def test_answer_key_matches_the_documents(samples: list[Generated]) -> None:
         assert planted == set(ERRORS), split
 
 
+def test_errors_are_planted_on_lines_with_modifiers_and_units(large_sets: list[Generated]) -> None:
+    seen = set()
+    unexcused = set()
+    for sample in large_sets:
+        lines = {line.id: line for line in sample.bill.lines}
+        for finding in sample.expected["findings"]:
+            planted = [lines[i] for i in finding["lineIds"]]
+            if any(line.modifiers for line in planted):
+                seen.add((sample.split, finding["check"], "modifier"))
+            if any(known(line.units) > 1 for line in planted):
+                seen.add((sample.split, finding["check"], "units"))
+            for rule in RULES:
+                codes = {line.code: line for line in planted}
+                if set(codes) == {rule["code"], rule["includes"]} and not rule["modifierAllowed"]:
+                    unexcused.add(bool(codes[rule["includes"]].modifiers))
+    checks = ("duplicate_charge", "code_conflict", "high_price")
+    assert seen == {(s, c, f) for s in SPLITS for c in checks for f in ("modifier", "units")}
+    # A modifier does not excuse a pair whose rule allows none.
+    assert True in unexcused
+
+
 def test_sets_hold_clean_bills_and_valid_cases(samples: list[Generated]) -> None:
     assert any(s.bill.lines and not s.expected["findings"] for s in samples)
     reasons = set()
