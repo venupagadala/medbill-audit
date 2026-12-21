@@ -52,8 +52,10 @@ The checks exist only in Python. The main pipeline and the agent call the same f
 
 A worker that locks a job and then touches its case can deadlock with a deletion or the sweep. This was reproduced, so follow this order:
 
-1. **Claim** in a transaction that touches only `app.jobs`: use `FOR UPDATE SKIP LOCKED`, add one to `attempts`, set the lease, and commit. Renew a lease the same way.
+1. **Claim** in a transaction that touches only `app.jobs`: use `FOR UPDATE SKIP LOCKED`, add one to `attempts`, set the lease, and commit. Renewing a lease also touches only `app.jobs`, but does **not** change `attempts`; it applies only while the job is `running` with the claimed value.
 2. **Write results** in a second transaction. Lock the case first with `FOR NO KEY UPDATE`, then the job with `FOR UPDATE`. Continue only if the job is still `running` with the `attempts` value from the claim. Otherwise another worker has taken over, so write nothing. This covers every row that belongs to the case, including events.
+
+The worker never creates jobs. An `extract` job goes on to run the checks when nothing is unclear. The Go API creates a `check` job only after the user confirms unclear fields.
 
 The Python service uses its own database role, limited to what jobs need: case status, extractions, audits, letters, messages and events. It cannot write approvals or audit records.
 

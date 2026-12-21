@@ -33,7 +33,7 @@ We found no exemption for showing code numbers without descriptions, so we treat
 | Duplicate charges | Compare code, date, units, amount and modifier. A valid repeat lowers confidence or removes the finding. |
 | EOB mismatch | EOBs [often describe a service without its code](https://www.cms.gov/initiatives/your-patient-rights/medical-bill-rights/get-help/guides-resources/read-explanation-benefits), so match on date, description and amount, and show how sure the match is. |
 | High price | Compare only when a line has its own reference price. Medicare [bundles some items](https://med.noridianmedicare.com/web/jea/provider-types/opps/opps-payment-status-indicators) into another payment, so a direct comparison can mislead. |
-| Code conflict | Use the rule in force on the service date, and respect [exceptions](https://www.cms.gov/Outreach-and-Education/MLN/Educational-Tools/MLN901346-How-to-use-the-Medicare-NCCI/ncci-medicare/chapter_2_using_the_ncci_tools/) that allow both codes. When a rule allows a modifier, M1 or M2 on either line excuses the pair; when it does not, nothing does. |
+| Code conflict | Use the rule in force on the service date, and respect [exceptions](https://www.cms.gov/Outreach-and-Education/MLN/Educational-Tools/MLN901346-How-to-use-the-Medicare-NCCI/ncci-medicare/chapter_2_using_the_ncci_tools/) that allow both codes. Both lines must have the same service date. When a rule allows a modifier, M1 or M2 on either line excuses the pair; when it does not, nothing does. |
 
 ## What is stored
 
