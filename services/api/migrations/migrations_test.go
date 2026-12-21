@@ -45,6 +45,8 @@ func TestAIRolePermissions(t *testing.T) {
 		{"read sessions", `SELECT * FROM app.sessions`, false},
 		{"approve a letter", `INSERT INTO app.approvals (case_id, content_hash) VALUES (gen_random_uuid(), 'x')`, false},
 		{"write the audit log", `INSERT INTO app.audit_log (action) VALUES ('x')`, false},
+		{"change the audit log", `UPDATE app.audit_log SET action = 'x' WHERE false`, false},
+		{"erase the audit log", `DELETE FROM app.audit_log WHERE false`, false},
 		{"write a message as the user", `INSERT INTO app.messages (case_id, role, body) VALUES (gen_random_uuid(), 'user', 'x')`, false},
 		{"delete a case", `DELETE FROM app.cases WHERE false`, false},
 	}

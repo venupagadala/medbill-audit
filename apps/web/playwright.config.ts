@@ -16,7 +16,18 @@ export default defineConfig({
     {
       command: "go run ./cmd/api",
       cwd: "../../services/api",
-      env: { PORT: String(API_PORT), SAMPLES_DIR: "../../data/samples" },
+      // Local values only. The database is the one from `make migrate`.
+      env: {
+        PORT: String(API_PORT),
+        SAMPLES_DIR: "../../data/samples",
+        DATABASE_URL:
+          process.env.DATABASE_URL ??
+          "postgres://postgres:postgres@localhost:54329/medbill?sslmode=disable",
+        WEB_ORIGIN: WEB_URL,
+        AI_URL: `http://localhost:${UNUSED_PORT}`,
+        AI_WAKE_SECRET: "local-wake-secret-not-for-production",
+        SWEEP_SECRET: "local-sweep-secret-not-for-production",
+      },
       url: `http://localhost:${API_PORT}/healthz`,
     },
     {
