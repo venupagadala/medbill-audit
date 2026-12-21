@@ -59,7 +59,7 @@ The visitor can delete a case at any time. Deletion covers the database records,
 ## Protection
 
 - Every query is limited to the current session's cases, and tests confirm that one session cannot read another's.
-- Files are in private buckets and opened through short-lived links.
+- Files are in private buckets. The API returns them only after checking that the session owns the case; there are no shareable links.
 - The Python service accepts only calls carrying the shared secret, and has a limited database role.
 - Secrets live in host settings or a local `.env` file, never in Git. CI scans for leaked secrets.
 - Text in letter and chat boxes can still contain personal details, so the demo warns visitors not to enter any.

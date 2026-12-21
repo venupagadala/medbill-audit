@@ -121,6 +121,22 @@ paths:
       responses:
         "204": { description: Case and its data deleted }
         default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/documents/{kind}:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+      - name: kind
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/DocumentKind" }
+    get:
+      operationId: getDocument
+      responses:
+        "200":
+          description: The PDF, returned only to the session that owns the case
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
   /v1/cases/{caseId}/events:
     parameters:
       - $ref: "#/components/parameters/CaseId"
@@ -367,10 +383,9 @@ components:
       enum: [bill, eob]
     DocumentFile:
       type: object
-      required: [kind, url, pageCount]
+      required: [kind, pageCount]
       properties:
         kind: { $ref: "#/components/schemas/DocumentKind" }
-        url: { type: string, description: Short-lived link }
         pageCount: { type: integer, minimum: 1 }
     CaseEvent:
       type: object

@@ -89,6 +89,25 @@ export interface paths {
         patch: operations["updateCase"];
         trace?: never;
     };
+    "/v1/cases/{caseId}/documents/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                caseId: components["parameters"]["CaseId"];
+                kind: components["schemas"]["DocumentKind"];
+            };
+            cookie?: never;
+        };
+        get: operations["getDocument"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cases/{caseId}/events": {
         parameters: {
             query?: never;
@@ -244,8 +263,6 @@ export interface components {
         DocumentKind: "bill" | "eob";
         DocumentFile: {
             kind: components["schemas"]["DocumentKind"];
-            /** @description Short-lived link */
-            url: string;
             pageCount: number;
         };
         CaseEvent: {
@@ -598,6 +615,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Case"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                caseId: components["parameters"]["CaseId"];
+                kind: components["schemas"]["DocumentKind"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The PDF, returned only to the session that owns the case */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": string;
                 };
             };
             default: components["responses"]["Error"];

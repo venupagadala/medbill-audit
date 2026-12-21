@@ -90,7 +90,6 @@ class DocumentKind(StrEnum):
 
 class DocumentFile(BaseModel):
     kind: DocumentKind
-    url: Annotated[str, Field(description='Short-lived link')]
     pageCount: Annotated[int, Field(ge=1)]
 
 

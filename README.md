@@ -4,7 +4,7 @@ An AI-assisted web app that checks US medical bills for likely errors and helps 
 
 **Status:** the architecture is approved and the foundation is being built. There is no working app yet.
 
-> **Continuing in a new chat?** Read this whole file first. "Decided" items are settled. "Proposed" items are starting points to discuss. The [architecture docs](#architecture) are approved.
+> **Continuing in a new chat?** Read [docs/STATUS.md](docs/STATUS.md) first, then the [sprint plan](docs/PLAN.md).
 
 ## The problem
 
@@ -74,13 +74,9 @@ The project uses invented codes, rules and prices, because the real code sets ar
 
 A repeated charge or a price above Medicare is not proof of an error: some repeats are valid, and private prices are often higher. The wording must reflect that.
 
-## Proposed 3-month plan
+## Plan
 
-1. **Month 1:** upload a sample bill, extract the charges, find duplicates and EOB mismatches, and put it live.
-2. **Month 2:** add price and code-conflict checks, the agent, dispute letters and a 100-bill benchmark.
-3. **Month 3:** fine-tune the extraction model, compare it with a hosted model, add monitoring and polish the demo.
-
-**First slice:** upload a sample bill, extract its charges and flag duplicates.
+The work is split into sprints of independent chunks: see the [sprint plan](docs/PLAN.md) and the [current status](docs/STATUS.md).
 
 ## Measuring quality
 
@@ -113,7 +109,7 @@ These topics were planned in order, with each decision and its reason recorded i
 5. **AI and testing:** models, training and how accuracy is measured.
 6. **Scaling:** background jobs, caching, cost limits, and what changes at 100, 10,000 and 1 million users.
 
-**Progress:** all six are approved: [scope](docs/architecture/01-scope.md), [main flow](docs/architecture/02-main-flow.md), [system parts](docs/architecture/03-system-parts.md), [data and privacy](docs/architecture/04-data-and-privacy.md), [AI and testing](docs/architecture/05-ai-and-testing.md), [scaling](docs/architecture/06-scaling.md).
+**Progress:** all six are approved: [scope](docs/architecture/01-scope.md), [main flow](docs/architecture/02-main-flow.md), [system parts](docs/architecture/03-system-parts.md), [data and privacy](docs/architecture/04-data-and-privacy.md), [AI and testing](docs/architecture/05-ai-and-testing.md), [scaling](docs/architecture/06-scaling.md). [Security](docs/architecture/07-security.md) was added as a priority for every change.
 
 ## Ideas considered
 
@@ -126,7 +122,7 @@ These topics were planned in order, with each decision and its reason recorded i
 
 ## Development setup
 
-You need Node 22, pnpm, Go 1.27, uv and Docker (running).
+You need Node 22, pnpm, Go 1.27.5 or later, uv and Docker (running).
 
 ```bash
 make setup

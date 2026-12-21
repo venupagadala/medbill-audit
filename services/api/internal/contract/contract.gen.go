@@ -355,9 +355,6 @@ type CheckRunStatus string
 type DocumentFile struct {
 	Kind      DocumentKind `json:"kind"`
 	PageCount int          `json:"pageCount"`
-
-	// Url Short-lived link
-	Url string `json:"url"`
 }
 
 // DocumentKind defines model for DocumentKind.

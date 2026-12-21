@@ -17,11 +17,13 @@ Do not edit `.vsdlc/standards/`; it is updated with `vsdlc sync`.
 
 ## About this project
 
-medbill-audit finds possible errors in itemized US hospital bills. Start with `README.md` and `docs/architecture/`.
+medbill-audit finds possible errors in itemized US hospital bills. In a new chat, read `docs/STATUS.md` first, then `docs/PLAN.md`. Design decisions are in `docs/architecture/`.
 
 ### Rules specific to this project
 
 - **Never add real billing codes** (CPT, HCPCS, UB-04), CMS files or real patient data. Use only `data/codeset/`. See `docs/architecture/04-data-and-privacy.md`.
+- **Security has high priority.** Follow `docs/architecture/07-security.md`. Never log bill text, names or tokens, and never store patient identity.
+- Do independent chunks first and in parallel. Update `docs/STATUS.md` when a chunk starts, merges or is blocked.
 - `contracts/openapi.yaml` is the only source for shared types. Change it, then run `make generate`. Never edit generated files.
 - To add an API route, add its operation ID to `services/api/oapi-codegen.yaml` and run `make generate`.
 - Money is whole cents. Positions are PDF points from the top-left of the page.
@@ -37,5 +39,5 @@ medbill-audit finds possible errors in itemized US hospital bills. Start with `R
 | AI service | `services/ai/` |
 | Web | `apps/web/` |
 
-Stay inside your area. `contracts/`, `data/codeset/` and database migrations are shared: propose a change to the coordinator instead of editing them in a parallel branch. In a second checkout, use a different `DB_PORT` and `COMPOSE_PROJECT_NAME` so the databases do not collide. Browser tests use fixed ports, so only one checkout can run them at a time.
+Stay inside your area. `contracts/`, `data/codeset/` and database migrations are shared: propose a change to the coordinator instead of editing them in a parallel branch. In a second checkout, set your own `DB_PORT`, `COMPOSE_PROJECT_NAME` and `E2E_PORT` so that databases and browser tests do not collide.
 
