@@ -4,7 +4,8 @@ from pathlib import Path
 import pdfplumber
 import pytest
 from medbill_contracts.models import Bill, Eob, Evidence, Sample
-from medbill_data.render import money, render_sample
+from medbill_data.layouts import money
+from medbill_data.render import render_sample
 
 DATA = Path(__file__).parents[1]
 SAMPLES = sorted(path.parent for path in (DATA / "samples").glob("*/source.json"))
