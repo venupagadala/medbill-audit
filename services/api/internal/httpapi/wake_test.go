@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -26,7 +27,7 @@ func TestASlowOrBrokenAIServiceDoesNotFailOrHoldTheRequest(t *testing.T) {
 	start := time.Now()
 	a.createCase(a.session())
 	a.wake()
-	if held := time.Since(start); held > wakeTimeout/2 {
+	if held := time.Since(start); held > 5*time.Second {
 		t.Fatalf("the request waited %s", held)
 	}
 
@@ -45,4 +46,47 @@ func TestAnUnreachableAIServiceDoesNotFailTheRequest(t *testing.T) {
 	a.waker.url = "http://127.0.0.1:1/internal/wake"
 	a.createCase(a.session())
 	a.waker.calls.Wait()
+}
+
+func TestOnlyOneWakeCallIsOutAndOneMoreFollows(t *testing.T) {
+	release := make(chan struct{})
+	a := newAPI(t, func(http.ResponseWriter, *http.Request) { <-release })
+	a.waker.Wake()
+	a.wake()
+	for range 20 {
+		a.waker.Wake()
+	}
+	// The fake holds the first call, so anything else sent now would be a second one.
+	select {
+	case <-a.wakes:
+		t.Fatal("a second call was sent while the first was out")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	a.wake()
+	a.waker.calls.Wait()
+	if extra := len(a.wakes); extra != 0 {
+		t.Fatalf("%d more calls than expected", extra)
+	}
+}
+
+func TestTheWakeCallWaitsForASleepingServiceToStart(t *testing.T) {
+	if timeout := NewWaker("http://ai.example", "secret", nil).client.Timeout; timeout < 90*time.Second {
+		t.Fatalf("got %s", timeout)
+	}
+}
+
+func TestTheWakeCallDoesNotFollowRedirects(t *testing.T) {
+	followed := make(chan struct{}, 1)
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed <- struct{}{} }))
+	t.Cleanup(other.Close)
+	a := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	})
+	a.waker.Wake()
+	a.waker.calls.Wait()
+	a.wake()
+	if len(followed) != 0 {
+		t.Fatal("the call followed a redirect")
+	}
 }
