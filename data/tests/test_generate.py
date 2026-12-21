@@ -2,6 +2,7 @@ import ast
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -115,6 +116,13 @@ def test_every_layout_belongs_to_one_split(samples: list[Generated]) -> None:
                 assert layout.split == sample.split
                 used.add(layout.name)
     assert {layout.name for layout in BILL_LAYOUTS} <= used
+
+
+def test_no_date_can_be_read_day_first() -> None:
+    for layout in LAYOUTS.values():
+        printed = layout.day("2026-04-01")
+        # A month name, or numbers led by the month (US) or by the year.
+        assert re.search("[A-Za-z]{3}", printed) or printed.startswith(("04", "2026")), layout.name
 
 
 def implied_findings(bill: Bill, eob: Eob | None) -> list[tuple[str, list[str], int | None]]:
