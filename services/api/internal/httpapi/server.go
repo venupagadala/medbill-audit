@@ -55,15 +55,34 @@ func New(config Config) http.Handler {
 	return s.guard(mux)
 }
 
+// The methods worth naming in a log. Callers choose the method, so any other
+// text is not written.
+var loggedMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
+}
+
 // guard applies what every request gets: logging, security headers, the browser
 // origin rule and the body size limit.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		method := r.Method
+		if !loggedMethods[method] {
+			method = "other"
+		}
 		// Only the route pattern is logged: a raw path or query can hold anything.
+		// A panic is handled here because Go would log its value and the client's
+		// address.
 		defer func() {
-			s.Log.Info("request", "method", r.Method, "route", r.Pattern,
+			if value := recover(); value != nil {
+				s.Log.Error("panic", "route", r.Pattern, "panic_type", fmt.Sprintf("%T", value))
+				if !recorder.written {
+					writeInternal(recorder)
+				}
+			}
+			s.Log.Info("request", "method", method, "route", r.Pattern,
 				"status", recorder.status, "duration_ms", time.Since(start).Milliseconds())
 		}()
 
@@ -107,12 +126,18 @@ func (s *Server) guard(next http.Handler) http.Handler {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status  int
+	written bool
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
-	r.status = status
+	r.status, r.written = status, true
 	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(data []byte) (int, error) {
+	r.written = true
+	return r.ResponseWriter.Write(data)
 }
 
 func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
@@ -151,7 +176,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // logged because they can quote stored or submitted values.
 func (s *Server) fail(w http.ResponseWriter, operation string, err error) {
 	s.Log.Error("request failed", "operation", operation, "error_type", errorType(err))
-	writeError(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
+	writeInternal(w)
 }
 
 func errorType(err error) string {
@@ -175,6 +200,10 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, contract.Error{Code: code, Message: message})
+}
+
+func writeInternal(w http.ResponseWriter) {
+	writeError(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
 func writeInvalid(w http.ResponseWriter) {

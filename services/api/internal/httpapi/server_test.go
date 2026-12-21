@@ -222,3 +222,34 @@ func TestARequestGivesUpWhenTheDatabaseIsStuck(t *testing.T) {
 		t.Fatal("the request never gave up")
 	}
 }
+
+func TestAPanicIsLoggedByTypeAndRouteOnly(t *testing.T) {
+	logs := &logBuffer{}
+	s := &Server{Config{Log: slog.New(slog.NewJSONHandler(logs, nil))}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom/{id}", func(http.ResponseWriter, *http.Request) { panic("MARKER-VALUE") })
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest("GET", "/boom/MARKER-PATH", nil)
+	s.guard(mux).ServeHTTP(response, request)
+
+	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"internal"`) {
+		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+	got := logs.String()
+	for _, want := range []string{`"panic_type":"string"`, `"route":"GET /boom/{id}"`, `"status":500`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the logs lack %s: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "MARKER") || strings.Contains(got, request.RemoteAddr) {
+		t.Errorf("the logs say too much: %s", got)
+	}
+}
+
+func TestOnlyKnownMethodsAreLogged(t *testing.T) {
+	a := newAPI(t)
+	a.do("MARKERMETHOD", "/healthz", "", "")
+	if logs := a.logs.String(); strings.Contains(logs, "MARKER") || !strings.Contains(logs, `"method":"other"`) {
+		t.Fatalf("got %s", logs)
+	}
+}
