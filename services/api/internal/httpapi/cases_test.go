@@ -74,6 +74,9 @@ func TestListCasesPagesNewestFirst(t *testing.T) {
 			NextCursor string
 		}
 		a.expect(http.StatusOK, "GET", path, token, "", &page)
+		if len(page.Cases) > 2 {
+			t.Fatalf("%d cases on a page limited to 2", len(page.Cases))
+		}
 		for _, c := range page.Cases {
 			got = append(got, "/v1/cases/"+c.Id.String())
 		}
@@ -286,6 +289,7 @@ func TestLargeBodiesAreRefused(t *testing.T) {
 	token := a.session()
 	body := `{"sampleId":"` + strings.Repeat("x", maxBodyBytes) + `"}`
 	a.expect(http.StatusRequestEntityTooLarge, "POST", "/v1/cases", token, body, nil)
+	a.expect(http.StatusRequestEntityTooLarge, "GET", "/v1/cases", token, body, nil) // even where unread
 
 	// A body sent without a length is cut off while it is read.
 	request := httptest.NewRequest("POST", "/v1/cases", io.MultiReader(strings.NewReader(body)))
