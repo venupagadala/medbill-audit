@@ -6,19 +6,19 @@
 
 ## Now
 
-- **Sprint 0:** merged.
-- **Sprint 1:** 1D is merged with the foundation. The others are built, have been reviewed, and are being fixed in local checkouts on Venu's machine.
+Sprint 0, 1A (sample generator) and 1D (security baseline) are merged. GitHub issues and pull requests show the detail. Work in progress lives in local checkouts on Venu's machine:
 
 | Chunk | Issue | Pull request | Checkout | State |
 |---|---|---|---|---|
-| 1A Sample generator | #2 | #8 | `.worktrees/1a-samples` | No blockers; fixing review notes that made the benchmark too easy |
-| 1B API core | #3, #5 | #7 | `.worktrees/1b-api` | Two blockers and the security notes are being fixed |
-| 1C Extraction | #4 | #6 | `.worktrees/1c-extraction` | Do not merge until masking is redesigned and measured |
+| 1B API core | #3, #5 | #7 | `.worktrees/1b-api` | Reviews are clean; one last fix to the clean-up of expired data, then sign-off |
+| 1C Extraction | #4 | #6 | `.worktrees/1c-extraction` | Do not merge until masking is redesigned and measured on bills its builder has not seen |
+| 2B Bill viewer | #11 | none yet | `.worktrees/2b-viewer` | Being built on the 1B branch, from commit `5b20a8a` |
+| 2A Worker | #10 | | | Starts when 1B and 1C are merged |
+| 2C Remaining checks | #12 | | | Starts when 1C is merged |
 
 ## Next
 
-1. For each pull request: push the fixes, answer the threads, get a second review and sign-off, then merge (`vsdlc status --pr <n>` shows the phase).
-2. Start Sprint 2: 2A, 2B and 2C can run in parallel once 1B and 1C are merged.
+For each pull request: push the fixes, answer the threads, get a second review and sign-off, then merge. `vsdlc status --pr <n>` shows the phase. A branch started from an unmerged branch is moved with `git rebase --onto origin/main <start commit>`.
 
 ## Decisions that are easy to miss
 
@@ -30,10 +30,9 @@
 
 ## Waiting on Venu
 
-- A free Gemini API key in the local `.env` file as `GEMINI_API_KEY`, to test extraction with a real model
+- The Gemini 3.5 Flash-Lite daily request limit from AI Studio. The key itself is in the local `.env`; Venu was asked to replace it on 2026-12-21.
 - Hugging Face account with a verified email; free model hosting needs an account over 30 days old
-- Free daily limits shown in the Gemini and Groq dashboards
-- Supabase, Render and Vercel accounts, needed for chunk 2D
+- A Supabase project, needed for chunk 2D. Render and Vercel accounts exist.
 - Kaggle account, needed for chunk 5A
 
 Never put keys in this repository, an issue or a chat.
