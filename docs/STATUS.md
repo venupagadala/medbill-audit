@@ -7,7 +7,7 @@
 ## Now
 
 - **Sprint 0:** built; its pull request is waiting to merge.
-- **Sprint 1:** 1D is in the foundation. The others are being built in parallel, in local checkouts on Venu's machine. Their acceptance criteria are in `.worktrees/briefs/` until they become GitHub issues.
+- **Sprint 1:** 1D is in the foundation. The others are being built in parallel, in local checkouts on Venu's machine. Their acceptance criteria are in the GitHub issues.
 
 | Chunk | Branch | Checkout |
 |---|---|---|
@@ -30,7 +30,6 @@
 
 ## Waiting on Venu
 
-- Whether agents may push branches, open issues and pull requests, and merge without asking each time (`autonomy` in `.vsdlc/repo.json`, now `L0`)
 - Hugging Face account with a verified email; free model hosting needs an account over 30 days old
 - Free daily limits shown in the Gemini and Groq dashboards
 - Supabase, Render and Vercel accounts, needed for chunk 2D
