@@ -387,3 +387,39 @@ func TestLogsHoldNoTokensBillTextOrBodies(t *testing.T) {
 		}
 	}
 }
+
+// changes records that the session already changed cases this many times.
+func (a *testAPI) changes(token string, count int, age string) {
+	a.t.Helper()
+	a.exec(`INSERT INTO app.audit_log (session_id, action, created_at)
+		SELECT id, 'case.updated', now() - $3::interval FROM app.sessions, generate_series(1, $2)
+		WHERE token_hash = $1`, hashToken(token), count, age)
+}
+
+func TestASessionMakesAtMost200ChangesADay(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	a.changes(token, 500, "25 hours")
+	a.changes(token, 197, "23 hours")
+	path := a.createCase(token)
+
+	// Two changes are left, however many requests ask at once.
+	codes := make(chan int, 8)
+	var requests sync.WaitGroup
+	for range 8 {
+		requests.Go(func() { codes <- a.do("POST", "/v1/cases", token, `{"sampleId":"er-001"}`).Code })
+	}
+	requests.Wait()
+	close(codes)
+	results := map[int]int{}
+	for code := range codes {
+		results[code]++
+	}
+	if results[http.StatusCreated] != 2 || results[http.StatusTooManyRequests] != 6 {
+		t.Fatalf("got %v", results)
+	}
+	a.expect(http.StatusTooManyRequests, "PATCH", path, token, `{"deadline":"2027-01-31"}`, nil)
+	a.expect(http.StatusNoContent, "DELETE", path, token, "", nil) // removing data always works
+	a.expect(http.StatusTooManyRequests, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, nil)
+	a.createCase(a.session())
+}

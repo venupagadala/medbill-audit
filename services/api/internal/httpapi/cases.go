@@ -21,6 +21,7 @@ import (
 
 const (
 	maxCasesPerSession = 20
+	maxChangesPerDay   = 200
 	defaultPageSize    = 20
 	maxPageSize        = 100
 )
@@ -47,6 +48,41 @@ func scanCase(row pgx.Row, extra ...any) (contract.Case, error) {
 	return c, err
 }
 
+// beginChange opens a transaction for one more audited change by the session. It
+// writes the response and returns false once the day's changes are used up.
+// Deleting is never refused: people can always remove their data, and they can
+// only delete what they were allowed to create.
+//
+// Locking the session makes its requests take turns, on any copy of the service,
+// so parallel ones cannot pass a limit together.
+func (s *Server) beginChange(w http.ResponseWriter, r *http.Request, operation string) (pgx.Tx, bool) {
+	ctx, session := r.Context(), sessionID(r)
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		s.fail(w, operation, err)
+		return nil, false
+	}
+	var changes int
+	err = tx.QueryRow(ctx, `SELECT id FROM app.sessions WHERE id = $1 FOR NO KEY UPDATE`, session).Scan(&session)
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM app.audit_log WHERE session_id = $1
+			AND action IN ('case.created', 'case.updated', 'case.deleted')
+			AND created_at > now() - interval '24 hours'`, session).Scan(&changes)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeUnauthorized(w)
+	case err != nil:
+		s.fail(w, operation, err)
+	case changes >= maxChangesPerDay:
+		writeError(w, http.StatusTooManyRequests, "too_many_requests", "Too many changes today. Please try again later.")
+	default:
+		return tx, true
+	}
+	_ = tx.Rollback(ctx)
+	return nil, false
+}
+
 func (s *Server) CreateCase(w http.ResponseWriter, r *http.Request) {
 	var body contract.CreateCaseJSONRequestBody
 	if !decodeBody(w, r, &body) {
@@ -59,25 +95,14 @@ func (s *Server) CreateCase(w http.ResponseWriter, r *http.Request) {
 	}
 	sample, session, ctx := s.Samples[i], sessionID(r), r.Context()
 
-	tx, err := s.DB.Begin(ctx)
-	if err != nil {
-		s.fail(w, "create case", err)
+	tx, ok := s.beginChange(w, r, "create case")
+	if !ok {
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Locking the session makes its requests take turns, so parallel ones cannot
-	// pass the case limit together.
-	err = tx.QueryRow(ctx, `SELECT id FROM app.sessions WHERE id = $1 FOR NO KEY UPDATE`, session).Scan(&session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeUnauthorized(w)
-		return
-	}
 	var count int
-	if err == nil {
-		err = tx.QueryRow(ctx, `SELECT count(*) FROM app.cases WHERE session_id = $1`, session).Scan(&count)
-	}
-	if err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.cases WHERE session_id = $1`, session).Scan(&count); err != nil {
 		s.fail(w, "create case", err)
 		return
 	}
@@ -217,8 +242,15 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 		deadline = &body.Deadline.Time
 	}
 
+	ctx := r.Context()
+	tx, ok := s.beginChange(w, r, "update case")
+	if !ok {
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	// The status condition is part of the update, so a concurrent change cannot slip past it.
-	updated, err := scanCase(s.DB.QueryRow(r.Context(), `WITH updated AS (
+	updated, err := scanCase(tx.QueryRow(ctx, `WITH updated AS (
 			UPDATE app.cases SET status = COALESCE($3::text, status), deadline = COALESCE($4::date, deadline),
 				outcome = COALESCE($5::text, outcome), updated_at = now()
 			WHERE id = $1 AND session_id = $2 AND ($3::text IS NULL OR status = ANY($6))
@@ -228,9 +260,14 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 		)
 		SELECT `+caseColumns+` FROM updated`,
 		caseID, sessionID(r), body.Status, deadline, body.Outcome, from))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.writeUpdateRefused(w, r, tx, caseID)
+		return
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		s.writeUpdateRefused(w, r, caseID)
 	case err != nil:
 		s.fail(w, "update case", err)
 	default:
@@ -239,9 +276,9 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 }
 
 // writeUpdateRefused tells apart a missing case from a status change that is not allowed.
-func (s *Server) writeUpdateRefused(w http.ResponseWriter, r *http.Request, caseID contract.CaseId) {
+func (s *Server) writeUpdateRefused(w http.ResponseWriter, r *http.Request, tx pgx.Tx, caseID contract.CaseId) {
 	var exists bool
-	err := s.DB.QueryRow(r.Context(), `SELECT EXISTS (SELECT FROM app.cases WHERE id = $1 AND session_id = $2)`,
+	err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT FROM app.cases WHERE id = $1 AND session_id = $2)`,
 		caseID, sessionID(r)).Scan(&exists)
 	switch {
 	case err != nil:
