@@ -142,7 +142,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // logged because they can quote stored or submitted values.
 func (s *Server) fail(w http.ResponseWriter, operation string, err error) {
 	s.Log.Error("request failed", "operation", operation, "error_type", errorType(err))
-	writeError(w, http.StatusInternalServerError, "internal_error", "Something went wrong. Please try again.")
+	writeError(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
 func errorType(err error) string {
