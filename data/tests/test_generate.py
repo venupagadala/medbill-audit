@@ -12,7 +12,14 @@ import pdfplumber
 import pytest
 from medbill_contracts.models import Bill, Eob, Evidence
 from medbill_data.complete import known
-from medbill_data.generate import CODES, ERRORS, RULES, generate, write_sample
+from medbill_data.generate import (
+    CODES,
+    ERRORS,
+    RULES,
+    _plant_mismatch,
+    generate,
+    write_sample,
+)
 from medbill_data.layouts import BILL_CLASSIC, BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Column, Layout
 from medbill_data.patients import POOLS
 from medbill_data.render import Page
@@ -200,6 +207,14 @@ def test_errors_are_planted_on_lines_with_modifiers_and_units(large_sets: list[G
     assert seen == {(s, c, f) for s in SPLITS for c in checks for f in ("modifier", "units")}
     # A modifier does not excuse a pair whose rule allows none.
     assert True in unexcused
+
+
+def test_a_tiny_bill_can_still_hold_a_mismatch() -> None:
+    totals = {"insurancePaidCents": 0, "adjustmentsCents": 900, "patientDueCents": 100}
+    finding = _plant_mismatch(random.Random(1), totals)  # noqa: S311
+    assert 0 < finding["amountCents"] <= 900
+    assert totals["patientDueCents"] == 100 + finding["amountCents"]
+    assert totals["adjustmentsCents"] == 900 - finding["amountCents"]
 
 
 def has_mismatch(sample: Generated) -> bool:

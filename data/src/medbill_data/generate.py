@@ -271,7 +271,8 @@ def _plant_mismatch(rng: random.Random, totals: dict[str, int]) -> dict[str, Any
     # The discount varies less between bills, so a cut there can stand out. Use it only when
     # too little insurance is credited.
     credit = "insurancePaidCents" if totals["insurancePaidCents"] >= 1000 else "adjustmentsCents"
-    extra = rng.randrange(1000, min(totals[credit], 40000) + 1)
+    # A tiny bill may hold less than the usual smallest difference.
+    extra = rng.randrange(min(1000, totals[credit]), min(totals[credit], 40000) + 1)
     totals[credit] -= extra
     totals["patientDueCents"] += extra
     return {"check": "eob_mismatch", "lineIds": [], "amountCents": extra}
