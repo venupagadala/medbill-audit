@@ -137,8 +137,8 @@ func TestGetCaseReturnsDocumentsAndResults(t *testing.T) {
 		SELECT id, '{"checks":[{"check":"duplicate_charge","status":"completed"}],"findings":[]}', '1' FROM app.cases`)
 
 	a.expect(http.StatusOK, "GET", path, token, "", &detail)
-	if detail.Bill == nil || detail.Bill.Provider != "Fictional Clinic" ||
-		detail.Eob == nil || detail.Eob.ClaimNumber != "C-1" ||
+	if detail.Bill == nil || detail.Bill.Provider == nil || *detail.Bill.Provider != "Fictional Clinic" ||
+		detail.Eob == nil || detail.Eob.ClaimNumber == nil || *detail.Eob.ClaimNumber != "C-1" ||
 		detail.Audit == nil || len(detail.Audit.Checks) != 1 ||
 		detail.UnclearFields == nil || len(*detail.UnclearFields) != 2 || (*detail.UnclearFields)[0].Path != "/bill" {
 		t.Fatalf("got %+v", detail)
