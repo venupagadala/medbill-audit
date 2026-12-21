@@ -48,6 +48,13 @@ The checks exist only in Python. The main pipeline and the agent call the same f
 5. If Python stops, the lease expires. The sweeper asks Go to wake Python again.
 6. After three failed attempts, the job is marked `failed` with a reason the user can understand.
 
+### Locking rule for the Python worker
+
+A worker that locks a job and then touches its case can deadlock with a deletion or the sweep. This was reproduced, so follow this order:
+
+1. **Claim** in a transaction that touches only `app.jobs`: use `FOR UPDATE SKIP LOCKED`, add one to `attempts`, set the lease, and commit. Renew a lease the same way.
+2. **Write results** in a second transaction. Lock the case first with `FOR NO KEY UPDATE`, then the job with `FOR UPDATE`. Continue only if the job is still `running` with the `attempts` value from the claim. Otherwise another worker has taken over, so write nothing. This covers every row that belongs to the case, including events.
+
 The Python service uses its own database role, limited to what jobs need: case status, extractions, audits, letters, messages and events. It cannot write approvals or audit records.
 
 ## Free hosting limits that shape this design
