@@ -393,7 +393,7 @@ type EobLine struct {
 
 // Error defines model for Error.
 type Error struct {
-	// Code Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed; 404 case_not_found, document_not_found, letter_not_found, sample_not_found, upload_disabled; 409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large; 429 too_many_requests; 500 internal.
+	// Code Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed; 404 case_not_found, document_not_found, letter_not_found, not_found, sample_not_found, upload_disabled; 405 method_not_allowed; 409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large; 429 too_many_requests; 500 internal.
 	Code string `json:"code"`
 
 	// Message Safe to show to the user

@@ -308,12 +308,16 @@ func (s *Server) DeleteCase(w http.ResponseWriter, r *http.Request, caseID contr
 }
 
 func (s *Server) GetDocument(w http.ResponseWriter, r *http.Request, caseID contract.CaseId, kind contract.DocumentKind) {
+	if !kind.Valid() {
+		writeDocumentNotFound(w)
+		return
+	}
 	var path string
 	err := s.DB.QueryRow(r.Context(), `SELECT d.storage_path FROM app.documents d
 		JOIN app.cases c ON c.id = d.case_id
 		WHERE c.id = $1 AND c.session_id = $2 AND d.kind = $3`, caseID, sessionID(r), string(kind)).Scan(&path)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "document_not_found", "That document does not exist.")
+		writeDocumentNotFound(w)
 		return
 	}
 	var data []byte
@@ -380,4 +384,8 @@ func (s *Server) ListCaseEvents(w http.ResponseWriter, r *http.Request, caseID c
 
 func writeCaseNotFound(w http.ResponseWriter) {
 	writeError(w, http.StatusNotFound, "case_not_found", "That case does not exist.")
+}
+
+func writeDocumentNotFound(w http.ResponseWriter) {
+	writeError(w, http.StatusNotFound, "document_not_found", "That document does not exist.")
 }

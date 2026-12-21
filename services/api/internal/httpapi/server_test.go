@@ -253,3 +253,22 @@ func TestOnlyKnownMethodsAreLogged(t *testing.T) {
 		t.Fatalf("got %s", logs)
 	}
 }
+
+func TestUnknownRoutesAndWrongMethodsAnswerInJSON(t *testing.T) {
+	a := newAPI(t)
+	for _, tt := range []struct {
+		method, path, code, allow string
+		status                    int
+	}{
+		{"GET", "/v1/nothing", "not_found", "", http.StatusNotFound},
+		{"PUT", "/v1/cases", "method_not_allowed", "GET, HEAD, POST", http.StatusMethodNotAllowed},
+		{"GET", "/internal/sweep", "method_not_allowed", "POST", http.StatusMethodNotAllowed},
+	} {
+		response := a.do(tt.method, tt.path, "", "")
+		var body contract.Error
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil ||
+			response.Code != tt.status || body.Code != tt.code || response.Header().Get("Allow") != tt.allow {
+			t.Errorf("%s %s: got %d %s %q", tt.method, tt.path, response.Code, response.Body, response.Header().Get("Allow"))
+		}
+	}
+}

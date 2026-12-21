@@ -183,7 +183,14 @@ func TestGetDocumentReturnsThePDF(t *testing.T) {
 			t.Fatalf("%s: got %d %s", kind, response.Code, response.Header())
 		}
 	}
-	a.expect(http.StatusNotFound, "GET", path+"/documents/letter", token, "", nil)
+	// Including bytes the database would refuse as text.
+	for _, kind := range []string{"letter", "%00", "%ff"} {
+		var refused contract.Error
+		a.expect(http.StatusNotFound, "GET", path+"/documents/"+kind, token, "", &refused)
+		if refused.Code != "document_not_found" {
+			t.Errorf("%s: got %s", kind, refused.Code)
+		}
+	}
 }
 
 func TestGetDocumentNeverLeavesTheSamplesDirectory(t *testing.T) {

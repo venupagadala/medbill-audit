@@ -52,8 +52,41 @@ func New(config Config) http.Handler {
 			writeInvalid(w)
 		},
 	})
-	return s.guard(mux)
+	return s.guard(jsonRouteErrors(mux))
 }
+
+// jsonRouteErrors answers an unknown route or a wrong method with the contract's
+// error object instead of the mux's plain text.
+func jsonRouteErrors(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler, pattern := mux.Handler(r)
+		if pattern == "" {
+			// Let the mux decide which it is, without sending what it writes.
+			probe := &discard{header: http.Header{}}
+			handler.ServeHTTP(probe, r)
+			switch probe.status {
+			case http.StatusNotFound:
+				writeError(w, http.StatusNotFound, "not_found", "There is nothing at this address.")
+				return
+			case http.StatusMethodNotAllowed:
+				w.Header().Set("Allow", probe.header.Get("Allow"))
+				writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "This method is not supported here.")
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// discard records the status of a response and drops the rest.
+type discard struct {
+	header http.Header
+	status int
+}
+
+func (d *discard) Header() http.Header         { return d.header }
+func (d *discard) Write(p []byte) (int, error) { return len(p), nil }
+func (d *discard) WriteHeader(status int)      { d.status = status }
 
 // The methods worth naming in a log. Callers choose the method, so any other
 // text is not written.
