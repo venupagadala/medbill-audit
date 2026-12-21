@@ -7,7 +7,7 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 ## Rules
 
 1. **Collect less.** Patient name, address, birth date and member number are never extracted, stored or logged. The contract has no fields for them.
-2. **Mask before sending.** Personal details are removed from the text before any model call. The model receives only what extraction needs.
+2. **Send only what is needed.** Only the charge table and totals may go to a model, with personal details masked inside them. Headers, addresses, letters and footers never leave the service. If the table cannot be recognised, nothing is sent.
 3. **Deny by default.** Every route needs a session unless the contract says otherwise, and every query is limited to that session.
 4. **Treat documents and model output as untrusted.** Neither can choose a tool, approve a letter or produce HTML.
 5. **A person approves.** Only the user can approve a letter, and only its exact text.
