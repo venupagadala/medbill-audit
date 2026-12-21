@@ -204,6 +204,61 @@ def test_errors_are_planted_on_lines_with_modifiers_and_units(large_sets: list[G
     assert True in unexcused
 
 
+def has_mismatch(sample: Generated) -> bool:
+    return any(f["check"] == "eob_mismatch" for f in sample.expected["findings"])
+
+
+def test_a_mismatch_cannot_be_told_from_the_bill_alone(large_sets: list[Generated]) -> None:
+    bills = [s for s in large_sets if s.bill.lines]
+    labels = [has_mismatch(s) for s in bills]
+    ratios = defaultdict(list)
+    for sample in bills:
+        totals = sample.bill.totals
+        charges, due = known(totals.chargesCents), known(totals.patientDueCents)
+        adjustments = known(totals.adjustmentsCents)
+        paid = known(totals.insurancePaidCents)
+        ratios["paid / allowed"].append(paid / max(charges - adjustments, 1))
+        ratios["paid / charges"].append(paid / charges)
+        ratios["adjustments / charges"].append(adjustments / charges)
+        ratios["due / charges"].append(due / charges)
+    # Guessing "no mismatch" every time is right this often.
+    base = labels.count(False) / len(labels)
+    for name, values in ratios.items():
+        for threshold in values:
+            right = sum((v < threshold) == m for v, m in zip(values, labels, strict=True))
+            assert max(right, len(labels) - right) / len(labels) < base + 0.1, name
+
+
+def treatments(eob: Eob) -> set[str]:
+    """The ways the plan treated the lines of one claim, read from the EOB alone."""
+    found = set()
+    flat: dict[int, set[int]] = defaultdict(set)
+    for line in eob.lines:
+        allowed, paid = known(line.allowedCents), known(line.planPaidCents)
+        owes = known(line.patientOwesCents)
+        if allowed == 0:
+            found.add("denied")
+        elif paid == 0:
+            found.add("deductible")
+        elif owes == 0:
+            found.add("fully_paid")
+        elif owes % 500 == 0:
+            flat[owes].add(allowed)
+        elif any(owes == allowed * rate // 100 for rate in (10, 20, 30, 40, 50)):
+            found.add("percentage")
+    # A copay is the same amount on lines with different allowed amounts.
+    if any(len(amounts) > 1 for amounts in flat.values()):
+        found.add("copay")
+    return found
+
+
+def test_clean_claims_are_paid_in_every_way(large_sets: list[Generated]) -> None:
+    for split in SPLITS:
+        clean = [s.eob for s in large_sets if s.split == split and s.eob and not has_mismatch(s)]
+        found = set().union(*(treatments(eob) for eob in clean))
+        assert found == {"percentage", "copay", "deductible", "fully_paid", "denied"}, split
+
+
 def test_sets_hold_clean_bills_and_valid_cases(samples: list[Generated]) -> None:
     assert any(s.bill.lines and not s.expected["findings"] for s in samples)
     reasons = set()

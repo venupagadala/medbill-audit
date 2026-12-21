@@ -44,6 +44,8 @@ SCENARIOS: tuple[tuple[str, ...] | None, ...] = (
 )
 LONG_BILL_SHARE = 0.2
 MODIFIERS = ("M1", "M2")
+# How a plan can treat a line, with how common each is relative to the others.
+TREATMENTS = {"percentage": 1.0, "copay": 1.0, "deductible": 1.0, "fully_paid": 1.0, "denied": 0.3}
 # How often a planted error sits on a line with a modifier, which must not excuse it.
 PLANTED_MODIFIER_SHARE = 0.4
 EOB_SHARE = 0.5
@@ -200,10 +202,32 @@ def _ordered(rng: random.Random, lines: list[Line], layout: Layout) -> list[Line
     return sorted(lines, key=lambda line: (line["serviceDate"], line.get("serviceTime", "")))
 
 
-def _insurance(rng: random.Random, charge: int) -> Share:
-    allowed = round(charge * rng.uniform(0.55, 0.85))
-    paid = allowed * 8 // 10
-    return allowed, paid, allowed - paid
+def _insure(rng: random.Random, lines: list[Line]) -> list[Share]:
+    """How the plan treats each line.
+
+    Terms and the mix of treatments differ from bill to bill, so the bill's own totals do not
+    show what the plan should have paid.
+    """
+    weights = [rng.random() ** 2 * scale for scale in TREATMENTS.values()]
+    coinsurance = rng.choice((10, 20, 30, 40, 50))
+    copay = rng.randrange(1500, 10001, 500)
+    treatments = rng.choices(list(TREATMENTS), weights, k=len(lines))
+    # So that every bill asks the patient for something.
+    treatments[rng.randrange(len(lines))] = "deductible"
+    shares = []
+    for line, treatment in zip(lines, treatments, strict=True):
+        allowed = round(line["chargeCents"] * rng.uniform(0.55, 0.85))
+        if treatment == "denied":
+            allowed = 0
+        owes = {
+            "percentage": allowed * coinsurance // 100,
+            "copay": min(copay, allowed),
+            "deductible": allowed,
+            "fully_paid": 0,
+            "denied": 0,
+        }[treatment]
+        shares.append((allowed, allowed - owes, owes))
+    return shares
 
 
 def _plan_lines(
@@ -243,9 +267,12 @@ def _totals(lines: list[Line], shares: list[Share]) -> dict[str, int]:
 
 
 def _plant_mismatch(rng: random.Random, totals: dict[str, int]) -> dict[str, Any]:
-    """The bill credits less insurance than the EOB shows, so it asks the patient for more."""
-    extra = rng.randrange(1000, min(totals["insurancePaidCents"], 40000))
-    totals["insurancePaidCents"] -= extra
+    """The bill takes off less than the EOB shows, so it asks the patient for more."""
+    # The discount varies less between bills, so a cut there can stand out. Use it only when
+    # too little insurance is credited.
+    credit = "insurancePaidCents" if totals["insurancePaidCents"] >= 1000 else "adjustmentsCents"
+    extra = rng.randrange(1000, min(totals[credit], 40000) + 1)
+    totals[credit] -= extra
     totals["patientDueCents"] += extra
     return {"check": "eob_mismatch", "lineIds": [], "amountCents": extra}
 
@@ -322,7 +349,7 @@ def write_sample(
     """Write one bill, its answer key and identity, and perhaps an EOB. Returns hasEob."""
     builder = _plan_lines(rng, bill_layout, errors, long)
     lines = builder.lines
-    shares = [_insurance(rng, line["chargeCents"]) for line in lines]
+    shares = _insure(rng, lines)
     totals = _totals(lines, shares)
     planted = errors or ()
     has_eob = errors is not None and ("eob_mismatch" in planted or rng.random() < EOB_SHARE)
