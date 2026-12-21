@@ -123,8 +123,8 @@ func TestShutdownKeepsToItsLimit(t *testing.T) {
 
 func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 	hosted := map[string]string{
-		// With TLS off there is no second attempt, so only the first host is listed.
-		"DATABASE_URL": "postgres://db.example/medbill?sslmode=disable",
+		// With TLS required there is no second attempt, so only the first host is listed.
+		"DATABASE_URL": "postgres://db.example/medbill?sslmode=require",
 		"WEB_ORIGIN":   "https://web.example",
 		"AI_URL":       "https://ai.example",
 	}
@@ -137,9 +137,13 @@ func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 		{"http AI service", "AI_URL", "http://ai.example", "AI_URL"},
 		{"placeholder with a hosted database", "DATABASE_URL", hosted["DATABASE_URL"], "placeholder"},
 		{"placeholder with a second, hosted database host", "DATABASE_URL",
-			"postgres://localhost,db.example/medbill", "placeholder"},
+			"postgres://localhost,db.example/medbill?sslmode=require", "placeholder"},
 		{"placeholder with a hosted web origin", "WEB_ORIGIN", hosted["WEB_ORIGIN"], "placeholder"},
 		{"placeholder with a hosted AI service", "AI_URL", hosted["AI_URL"], "placeholder"},
+		{"hosted database with TLS off", "DATABASE_URL", "postgres://db.example/medbill?sslmode=disable", "sslmode"},
+		{"hosted database with TLS optional", "DATABASE_URL", "postgres://db.example/medbill", "sslmode"},
+		{"hosted database tried without TLS first", "DATABASE_URL", "postgres://db.example/medbill?sslmode=allow", "sslmode"},
+		{"second database host with TLS off", "DATABASE_URL", "postgres://localhost,db.example/medbill", "sslmode"},
 		{"one secret for both", "SWEEP_SECRET", publishedSecrets[0], "different"},
 	}
 	for _, tt := range tests {

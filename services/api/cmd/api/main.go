@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/httpapi"
@@ -112,9 +113,18 @@ func run(log *slog.Logger) error {
 // checkSettings refuses values that are unsafe. Its errors name the variable and
 // never its value.
 func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
-	hosted := !isLocal(database.Host)
-	for _, fallback := range database.Fallbacks {
-		hosted = hosted || !isLocal(fallback.Host)
+	// The first attempt and every fallback: with sslmode "prefer" or "allow" one of
+	// them is not encrypted.
+	hosted := false
+	attempts := append([]*pgconn.FallbackConfig{{Host: database.Host, TLSConfig: database.TLSConfig}},
+		database.Fallbacks...)
+	for _, attempt := range attempts {
+		if !isLocal(attempt.Host) {
+			hosted = true
+			if attempt.TLSConfig == nil {
+				return errors.New("DATABASE_URL must use sslmode=require or stricter when it is not local")
+			}
+		}
 	}
 	for _, name := range []string{"WEB_ORIGIN", "AI_URL"} {
 		u, err := url.Parse(env[name])
