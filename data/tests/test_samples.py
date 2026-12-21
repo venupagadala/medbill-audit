@@ -4,6 +4,7 @@ from pathlib import Path
 import pdfplumber
 import pytest
 from medbill_contracts.models import Bill, Eob, Evidence, Sample
+from medbill_data.complete import known
 from medbill_data.layouts import money
 from medbill_data.render import render_sample
 
@@ -20,12 +21,6 @@ def load_bill(sample: Path) -> Bill:
 def load_eob(sample: Path) -> Eob | None:
     path = sample / "eob.json"
     return Eob.model_validate_json(path.read_text()) if path.exists() else None
-
-
-def known[T](value: T | None) -> T:
-    """Sample documents are complete, so every optional contract field is present."""
-    assert value is not None
-    return value
 
 
 def text_at(pdf: Path, evidence: Evidence) -> str:

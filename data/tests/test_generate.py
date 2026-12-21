@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 import pdfplumber
 import pytest
 from medbill_contracts.models import Bill, Eob, Evidence
+from medbill_data.complete import known
 from medbill_data.generate import CODES, ERRORS, RULES, generate, write_sample
 from medbill_data.layouts import BILL_CLASSIC, BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Column, Layout
 from medbill_data.render import Page
@@ -121,13 +122,14 @@ def implied_findings(bill: Bill, eob: Eob | None) -> list[tuple[str, list[str], 
     for line in bill.lines:
         assert line.code
         key = (line.serviceDate, line.serviceTime, line.code, tuple(sorted(line.modifiers or [])))
-        groups[(*key, line.units, line.chargeCents)].append(line)
+        units, charge = known(line.units), known(line.chargeCents)
+        groups[(*key, units, charge)].append(line)
         price = CODES[line.code]["referencePriceCents"]
-        if price and line.chargeCents > HIGH_PRICE_FACTOR * price * line.units:
+        if price and charge > HIGH_PRICE_FACTOR * price * units:
             found.append(("high_price", [line.id], None))
     for group in groups.values():
         if len(group) > 1:
-            extra = (len(group) - 1) * group[0].chargeCents
+            extra = (len(group) - 1) * known(group[0].chargeCents)
             found.append(("duplicate_charge", sorted(line.id for line in group), extra))
     for rule in RULES:
         for main in bill.lines:
@@ -135,14 +137,15 @@ def implied_findings(bill: Bill, eob: Eob | None) -> list[tuple[str, list[str], 
                 if (
                     (main.code, other.code) == (rule["code"], rule["includes"])
                     and main.serviceDate == other.serviceDate
-                    and main.serviceDate.isoformat() >= rule["effectiveFrom"]
+                    and known(main.serviceDate).isoformat() >= rule["effectiveFrom"]
                     and not (rule["modifierAllowed"] and other.modifiers)
                 ):
                     ids = sorted([main.id, other.id])
-                    found.append(("code_conflict", ids, other.chargeCents))
-    if eob and bill.totals.patientDueCents > eob.patientOwesCents:
-        difference = bill.totals.patientDueCents - eob.patientOwesCents
-        found.append(("eob_mismatch", [], difference))
+                    found.append(("code_conflict", ids, known(other.chargeCents)))
+    if eob:
+        difference = known(bill.totals.patientDueCents) - known(eob.patientOwesCents)
+        if difference > 0:
+            found.append(("eob_mismatch", [], difference))
     return found
 
 
@@ -170,12 +173,11 @@ def test_sets_hold_clean_bills_and_valid_cases(samples: list[Generated]) -> None
             assert not {(case["check"], i) for i in case["lineIds"]} & flagged
             first, second = (lines[i] for i in case["lineIds"])
             if case["check"] == "duplicate_charge":
-                assert (first.serviceDate, first.code, first.units, first.chargeCents) == (
-                    second.serviceDate,
-                    second.code,
-                    second.units,
-                    second.chargeCents,
-                )
+                repeated = [
+                    tuple(map(known, (line.serviceDate, line.code, line.units, line.chargeCents)))
+                    for line in (first, second)
+                ]
+                assert repeated[0] == repeated[1]
                 told_apart = "modifier" if first.modifiers != second.modifiers else "time"
                 reasons.add(told_apart)
             else:
@@ -188,7 +190,7 @@ def test_some_bills_have_no_line_items(samples: list[Generated]) -> None:
     assert {s.split for s in summaries} == set(SPLITS)
     for sample in summaries:
         assert sample.expected == {"findings": [], "mustNotFlag": []}
-        assert sample.bill.totals.patientDueCents > 0
+        assert known(sample.bill.totals.patientDueCents) > 0
 
 
 def page_texts(path: Path) -> list[str]:
@@ -233,12 +235,13 @@ def check_evidence(sample: Generated) -> None:
     layout = sample.bill_layout
     totals = sample.bill.totals
     assert totals.patientDueEvidence
-    wanted = [(totals.patientDueEvidence, [layout.money(totals.patientDueCents)])]
+    wanted = [(totals.patientDueEvidence, [layout.money(known(totals.patientDueCents))])]
     for line in sample.bill.lines:
-        values = [line.description, layout.money(line.chargeCents), str(line.units)]
+        values = [known(line.description), layout.money(known(line.chargeCents))]
         values += [
-            layout.day(line.serviceDate.isoformat()),
-            line.code or "",
+            str(known(line.units)),
+            layout.day(known(line.serviceDate).isoformat()),
+            known(line.code),
             *(line.modifiers or []),
         ]
         if line.serviceTime:
@@ -250,11 +253,14 @@ def check_evidence(sample: Generated) -> None:
     if sample.eob:
         eob_layout = sample.eob_layout
         assert eob_layout and sample.eob.patientOwesEvidence
-        owes = eob_layout.money(sample.eob.patientOwesCents)
+        owes = eob_layout.money(known(sample.eob.patientOwesCents))
         wanted = [(sample.eob.patientOwesEvidence, [owes])]
         for item in sample.eob.lines:
-            values = [item.description, eob_layout.day(item.serviceDate.isoformat())]
-            values += [eob_layout.money(item.billedCents), eob_layout.money(item.patientOwesCents)]
+            values = [known(item.description), eob_layout.day(known(item.serviceDate).isoformat())]
+            values += [
+                eob_layout.money(known(item.billedCents)),
+                eob_layout.money(known(item.patientOwesCents)),
+            ]
             wanted.append((item.evidence, values))
         assert_boxes(sample.path / "eob.pdf", wanted)
         assert_apart([item.evidence for item in sample.eob.lines])
@@ -281,21 +287,21 @@ def test_evidence_on_every_layout_across_pages(tmp_path: Path, number: int) -> N
 def test_totals_add_up_unless_a_mismatch_is_planted(samples: list[Generated]) -> None:
     for sample in samples:
         totals = sample.bill.totals
+        charges, due = known(totals.chargesCents), known(totals.patientDueCents)
         if sample.bill.lines:
-            assert sum(line.chargeCents for line in sample.bill.lines) == totals.chargesCents
+            assert sum(known(line.chargeCents) for line in sample.bill.lines) == charges
         credits = (totals.adjustmentsCents or 0) + (totals.insurancePaidCents or 0)
-        assert totals.chargesCents - credits == totals.patientDueCents
+        assert charges - credits == due
         if not sample.eob:
             continue
         for line in sample.eob.lines:
-            assert line.allowedCents - line.planPaidCents == line.patientOwesCents
-        assert (
-            sum(line.patientOwesCents for line in sample.eob.lines) == sample.eob.patientOwesCents
-        )
+            assert known(line.allowedCents) - known(line.planPaidCents) == line.patientOwesCents
+        owes = known(sample.eob.patientOwesCents)
+        assert sum(known(line.patientOwesCents) for line in sample.eob.lines) == owes
         planted = sum(
             f["amountCents"] for f in sample.expected["findings"] if f["check"] == "eob_mismatch"
         )
-        assert totals.patientDueCents - sample.eob.patientOwesCents == planted
+        assert due - owes == planted
 
 
 def test_only_fictional_codes_and_every_page_says_so(samples: list[Generated]) -> None:
