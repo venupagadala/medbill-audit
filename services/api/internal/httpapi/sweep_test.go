@@ -207,3 +207,59 @@ func TestSweepAndDeletionOfTheSameCaseDoNotDeadlock(t *testing.T) {
 		t.Fatalf("sweep %d, delete %d", swept, deleted)
 	}
 }
+
+func TestSweepWorksThroughABacklogInBatches(t *testing.T) {
+	a := newAPI(t)
+	defer func(batch int, reserve time.Duration) { sweepBatch, sweepReserve = batch, reserve }(sweepBatch, sweepReserve)
+	sweepBatch = 2
+	backlog := func() {
+		for range 5 {
+			a.createCase(a.session())
+		}
+		a.exec(`UPDATE app.sessions SET expires_at = now() - interval '1 second'`)
+		a.exec(`INSERT INTO app.audit_log (action, created_at)
+			SELECT 'old', now() - interval '31 days' FROM generate_series(1, 5)`)
+	}
+
+	// With no time to spare, each run does one batch and keeps it.
+	sweepReserve = time.Hour
+	backlog()
+	for run, want := range []int64{2, 2, 1, 0} {
+		if got := a.sweep(); got.DeletedSessions != want || got.DeletedAuditRecords != want {
+			t.Fatalf("run %d: got %+v, want %d", run, got, want)
+		}
+	}
+
+	// With time, one run clears it.
+	sweepReserve = 0
+	backlog()
+	if got := a.sweep(); got.DeletedSessions != 5 || got.DeletedAuditRecords != 5 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTwoSweepsAtOnceDeleteEachExpiredSessionOnce(t *testing.T) {
+	a := newAPI(t)
+	defer func(batch int) { sweepBatch = batch }(sweepBatch)
+	sweepBatch = 3
+	for range 20 {
+		a.createCase(a.session())
+	}
+	a.exec(`UPDATE app.sessions SET expires_at = now() - interval '1 second'`)
+
+	codes := make(chan int, 4)
+	var sweeps sync.WaitGroup
+	for range 4 {
+		sweeps.Go(func() { codes <- a.do("POST", "/internal/sweep", sweepSecret, "").Code })
+	}
+	sweeps.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("got %d", code)
+		}
+	}
+	if a.count("app.sessions") != 0 || a.count(`app.audit_log WHERE action = 'case.expired'`) != 20 {
+		t.Fatal("each case needs exactly one expiry record")
+	}
+}

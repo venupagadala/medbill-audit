@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +15,15 @@ const (
 	maxJobAttempts     = 3
 	auditRetentionDays = 30
 	failureReason      = "Processing failed after several attempts."
+)
+
+// Old rows are deleted a batch at a time, each in its own transaction, so a
+// backlog too big for one run keeps the progress made. Another batch starts only
+// while sweepReserve of the request's time is left. Variables so that tests can
+// make them small.
+var (
+	sweepBatch   = 200
+	sweepReserve = 4 * time.Second
 )
 
 type sweepResult struct {
@@ -47,24 +57,46 @@ func (s *Server) sweep(w http.ResponseWriter, r *http.Request) {
 //
 // Every transaction that locks more than one of these locks the session first,
 // then the case, then the job, the order in which a cascading delete takes them.
-// Anything else that writes them must do the same, or the two can deadlock.
+// Anything else that writes them must do the same, or the two can deadlock. The
+// Python worker's locking rule is in docs/architecture/03-system-parts.md.
 //
 // attempts counts how often the worker has claimed a job.
 func (s *Server) cleanUp(ctx context.Context) (result sweepResult, waiting bool, err error) {
 	if result.Failed, result.Requeued, err = s.recoverJobs(ctx); err != nil {
 		return result, false, err
 	}
-	if result.DeletedSessions, err = s.deleteExpiredSessions(ctx); err != nil {
+	if result.DeletedSessions, err = inBatches(ctx, s.deleteExpiredSessions); err != nil {
 		return result, false, err
 	}
-	tag, err := s.DB.Exec(ctx, `DELETE FROM app.audit_log WHERE created_at < now() - make_interval(days => $1)`,
-		auditRetentionDays)
-	if err != nil {
+	if result.DeletedAuditRecords, err = inBatches(ctx, s.deleteOldAuditRecords); err != nil {
 		return result, false, err
 	}
-	result.DeletedAuditRecords = tag.RowsAffected()
 	err = s.DB.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.jobs WHERE status = 'queued')`).Scan(&waiting)
 	return result, waiting, err
+}
+
+// inBatches repeats a deletion until a batch comes up short or time runs low. It
+// always runs one, so every sweep makes progress.
+func inBatches(ctx context.Context, deleteBatch func(context.Context, int) (int64, error)) (total int64, err error) {
+	for {
+		size := sweepBatch
+		deleted, err := deleteBatch(ctx, size)
+		total += deleted
+		if err != nil || deleted < int64(size) {
+			return total, err
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < sweepReserve {
+			return total, nil
+		}
+	}
+}
+
+func (s *Server) deleteOldAuditRecords(ctx context.Context, limit int) (int64, error) {
+	tag, err := s.DB.Exec(ctx, `DELETE FROM app.audit_log WHERE id IN (
+			SELECT id FROM app.audit_log WHERE created_at < now() - make_interval(days => $1)
+			LIMIT $2 FOR UPDATE SKIP LOCKED
+		)`, auditRetentionDays, limit)
+	return tag.RowsAffected(), err
 }
 
 // recoverJobs fails the jobs that are out of attempts and requeues the other
@@ -119,11 +151,12 @@ func (s *Server) recoverJobs(ctx context.Context) (failed, requeued int64, err e
 	return failed, requeued, err
 }
 
-// deleteExpiredSessions removes them with everything they own, recording each
-// case deleted that way.
-func (s *Server) deleteExpiredSessions(ctx context.Context) (deleted int64, err error) {
+// deleteExpiredSessions removes up to limit of them with everything they own,
+// recording each case deleted that way.
+func (s *Server) deleteExpiredSessions(ctx context.Context, limit int) (deleted int64, err error) {
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id FROM app.sessions WHERE expires_at <= now() ORDER BY id FOR UPDATE`)
+		rows, err := tx.Query(ctx, `SELECT id FROM app.sessions WHERE expires_at <= now()
+			ORDER BY expires_at, id LIMIT $1 FOR UPDATE`, limit)
 		if err != nil {
 			return err
 		}
