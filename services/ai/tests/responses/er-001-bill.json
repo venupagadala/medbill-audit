@@ -1,0 +1,170 @@
+{
+  "provider": {
+    "value": "Example Valley Hospital (fictional)",
+    "cites": [
+      2
+    ]
+  },
+  "accountNumber": {
+    "value": "[ACCOUNT_1]",
+    "cites": [
+      3
+    ]
+  },
+  "statementDate": {
+    "value": "2026-11-05",
+    "cites": [
+      4
+    ]
+  },
+  "lines": [
+    {
+      "cites": [
+        6
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:20",
+      "code": "DEMO-102",
+      "modifiers": [],
+      "description": "Emergency visit, complex",
+      "units": "1",
+      "charge": "$1,170.00"
+    },
+    {
+      "cites": [
+        7
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-202",
+      "modifiers": [],
+      "description": "Metabolic blood panel",
+      "units": "1",
+      "charge": "$48.00"
+    },
+    {
+      "cites": [
+        8
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-203",
+      "modifiers": [],
+      "description": "Single electrolyte test",
+      "units": "1",
+      "charge": "$14.00"
+    },
+    {
+      "cites": [
+        9
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-201",
+      "modifiers": [],
+      "description": "Blood count panel",
+      "units": "1",
+      "charge": "$36.00"
+    },
+    {
+      "cites": [
+        10
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "22:10",
+      "code": "DEMO-201",
+      "modifiers": [
+        "M1"
+      ],
+      "description": "Blood count panel",
+      "units": "1",
+      "charge": "$36.00"
+    },
+    {
+      "cites": [
+        11
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:05",
+      "code": "DEMO-301",
+      "modifiers": [],
+      "description": "Chest image, two views",
+      "units": "1",
+      "charge": "$140.00"
+    },
+    {
+      "cites": [
+        12
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:05",
+      "code": "DEMO-301",
+      "modifiers": [],
+      "description": "Chest image, two views",
+      "units": "1",
+      "charge": "$140.00"
+    },
+    {
+      "cites": [
+        13
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:30",
+      "code": "DEMO-401",
+      "modifiers": [],
+      "description": "IV fluid, first hour",
+      "units": "1",
+      "charge": "$1,260.00"
+    },
+    {
+      "cites": [
+        14
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "20:30",
+      "code": "DEMO-402",
+      "modifiers": [],
+      "description": "IV fluid, additional hour",
+      "units": "2",
+      "charge": "$195.00"
+    },
+    {
+      "cites": [
+        15
+      ],
+      "serviceDate": "2026-10-14",
+      "serviceTime": "",
+      "code": "DEMO-901",
+      "modifiers": [],
+      "description": "Medical supplies",
+      "units": "1",
+      "charge": "$85.00"
+    }
+  ],
+  "totals": {
+    "charges": {
+      "value": "$3,124.00",
+      "cites": [
+        16
+      ]
+    },
+    "adjustments": {
+      "value": "$1,104.00",
+      "cites": [
+        17
+      ]
+    },
+    "insurancePaid": {
+      "value": "$1,368.00",
+      "cites": [
+        18
+      ]
+    },
+    "patientDue": {
+      "value": "$652.00",
+      "cites": [
+        19
+      ]
+    }
+  }
+}
