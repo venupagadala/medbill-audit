@@ -1,0 +1,173 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/venupagadala/medbill-audit/services/api/internal/testdb"
+)
+
+func validEnv() map[string]string {
+	return map[string]string{
+		"DATABASE_URL":   "postgres://localhost:1/none",
+		"WEB_ORIGIN":     "http://web.example",
+		"AI_URL":         "http://ai.example",
+		"AI_WAKE_SECRET": "test-wake-secret-0123456789abcdef",
+		"SWEEP_SECRET":   "test-sweep-secret-0123456789abcdef",
+		"SAMPLES_DIR":    "../../../../data/samples",
+		"PORT":           "0",
+	}
+}
+
+func TestRefusesToStartWithoutItsSettings(t *testing.T) {
+	bad := map[string][]string{
+		"DATABASE_URL":   {"", "postgres://user:hunter2@host:port/db"},
+		"WEB_ORIGIN":     {"", "*", "http://web.example/", "web.example"},
+		"AI_URL":         {"", "ftp://ai.example"},
+		"AI_WAKE_SECRET": {"", "short-secret"},
+		"SWEEP_SECRET":   {"", "short-secret"},
+	}
+	for name, values := range bad {
+		for _, value := range values {
+			t.Run(name+"="+value, func(t *testing.T) {
+				for key, valid := range validEnv() {
+					t.Setenv(key, valid)
+				}
+				t.Setenv(name, value)
+				failed := make(chan error, 1)
+				go func() { failed <- run(slog.New(slog.DiscardHandler)) }()
+				select {
+				case err := <-failed:
+					if err == nil || !strings.Contains(err.Error(), name) {
+						t.Fatalf("got %v", err)
+					}
+					if value != "" && len(value) > 1 && name != "WEB_ORIGIN" && name != "AI_URL" &&
+						strings.Contains(err.Error(), value) {
+						t.Fatalf("the error quotes the value: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("the service started")
+				}
+			})
+		}
+	}
+}
+
+// Drives the built service from a new session to a deleted case.
+func TestRunningServiceFromSessionToDeletedCase(t *testing.T) {
+	databaseURL := testdb.New(t)
+	woken := make(chan string, 10)
+	ai := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		woken <- r.URL.Path
+	}))
+	t.Cleanup(ai.Close)
+
+	binary := filepath.Join(t.TempDir(), "api")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	env := validEnv()
+	env["DATABASE_URL"], env["AI_URL"] = databaseURL, ai.URL
+	_, env["PORT"], _ = net.SplitHostPort(address)
+
+	var logs bytes.Buffer
+	service := exec.Command(binary)
+	service.Stdout, service.Stderr = &logs, &logs
+	service.Env = os.Environ()
+	for key, value := range env {
+		service.Env = append(service.Env, key+"="+value)
+	}
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Process.Kill() })
+
+	base, token := "http://"+address, ""
+	call := func(want int, method, path, body string) []byte {
+		t.Helper()
+		request, err := http.NewRequest(method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		data, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != want {
+			t.Fatalf("%s %s: got %d %s %v", method, path, response.StatusCode, data, err)
+		}
+		return data
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if response, err := http.Get(base + "/healthz"); err == nil {
+			_ = response.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service did not start: %s", logs.String())
+		}
+	}
+
+	var session struct{ Token string }
+	var created struct{ Id string }
+	if err := json.Unmarshal(call(http.StatusCreated, "POST", "/v1/sessions", ""), &session); err != nil {
+		t.Fatal(err)
+	}
+	token = session.Token
+	if err := json.Unmarshal(call(http.StatusCreated, "POST", "/v1/cases", `{"sampleId":"er-001"}`), &created); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case path := <-woken:
+		if path != "/internal/wake" {
+			t.Fatal(path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the AI service was not woken")
+	}
+	path := "/v1/cases/" + created.Id
+	call(http.StatusOK, "GET", "/v1/cases", "")
+	call(http.StatusOK, "GET", path, "")
+	call(http.StatusOK, "GET", path+"/events", "")
+	if !bytes.HasPrefix(call(http.StatusOK, "GET", path+"/documents/bill", ""), []byte("%PDF")) {
+		t.Fatal("not a PDF")
+	}
+	call(http.StatusOK, "PATCH", path, `{"deadline":"2027-01-31"}`)
+	call(http.StatusNoContent, "DELETE", path, "")
+	call(http.StatusNotFound, "GET", path, "")
+
+	if err := service.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Wait(); err != nil {
+		t.Fatalf("shutdown: %v: %s", err, logs.String())
+	}
+	for _, secret := range []string{token, env["AI_WAKE_SECRET"], env["SWEEP_SECRET"], "Example Valley"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("the logs contain %q: %s", secret, logs.String())
+		}
+	}
+}

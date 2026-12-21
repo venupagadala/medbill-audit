@@ -1,0 +1,385 @@
+package httpapi
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/venupagadala/medbill-audit/services/api/internal/contract"
+)
+
+const (
+	nothingSaved = `(SELECT id FROM app.cases UNION ALL SELECT id FROM app.documents
+		UNION ALL SELECT id FROM app.jobs) rows`
+	billJSON = `{"provider":"Fictional Clinic","accountNumber":"A-1","statementDate":"2026-11-05","lines":[],
+		"totals":{"chargesCents":100,"patientDueCents":50}}`
+	eobJSON = `{"plan":"Fictional Plan","claimNumber":"C-1","provider":"Fictional Clinic","lines":[],"patientOwesCents":50}`
+)
+
+func TestCreateCaseSavesTheCaseItsDocumentsAndAJob(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	var created contract.Case
+	a.expect(http.StatusCreated, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, &created)
+
+	if created.Status != "queued" || created.Title != "Emergency visit with chest image" || created.CreatedAt.IsZero() {
+		t.Fatalf("got %+v", created)
+	}
+	if a.count(`app.jobs WHERE case_id = $1 AND kind = 'extract' AND status = 'queued'`, created.Id) != 1 {
+		t.Fatal("want one queued extract job")
+	}
+	documents := `app.documents WHERE case_id = $1 AND page_count = 1 AND length(content_sha256) = 64
+		AND storage_path = 'er-001/' || kind || '.pdf'`
+	if a.count(documents, created.Id) != 2 {
+		t.Fatal("want the bill and the EOB")
+	}
+}
+
+func TestCreateCaseSavesNothingWhenItFails(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	a.expect(http.StatusNotFound, "POST", "/v1/cases", token, `{"sampleId":"../er-001"}`, nil)
+	if a.count(nothingSaved) != 0 {
+		t.Fatal("an unknown sample saved something")
+	}
+
+	a.exec(`ALTER TABLE app.jobs ADD CONSTRAINT refuse CHECK (false)`)
+	a.expect(http.StatusInternalServerError, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, nil)
+	if a.count(nothingSaved) != 0 {
+		t.Fatal("a failed job insert left rows behind")
+	}
+}
+
+func TestListCasesPagesNewestFirst(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	want := []string{a.createCase(token), a.createCase(token), a.createCase(token)}
+	slices.Reverse(want)
+
+	var got []string
+	path := "/v1/cases?limit=2"
+	for pages := 0; path != ""; pages++ {
+		if pages == 2 {
+			t.Fatal("too many pages")
+		}
+		var page struct {
+			Cases      []contract.Case
+			NextCursor string
+		}
+		a.expect(http.StatusOK, "GET", path, token, "", &page)
+		for _, c := range page.Cases {
+			got = append(got, "/v1/cases/"+c.Id.String())
+		}
+		path = ""
+		if page.NextCursor != "" {
+			path = "/v1/cases?limit=2&cursor=" + page.NextCursor
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestInvalidRequestsAreRefused(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	for _, request := range [][3]string{
+		{"GET", "/v1/cases?limit=0", ""},
+		{"GET", "/v1/cases?limit=101", ""},
+		{"GET", "/v1/cases?cursor=nonsense", ""},
+		{"GET", "/v1/cases/not-a-uuid", ""},
+		{"GET", path + "/events?after=-1", ""},
+		{"POST", "/v1/cases", ``},
+		{"POST", "/v1/cases", `{"sampleId":"er-001","extra":1}`},
+		{"POST", "/v1/cases", `{"sampleId":"er-001"}{}`},
+		{"PATCH", path, `{}`},
+		{"PATCH", path, `{"status":"ready"}`},
+		{"PATCH", path, `{"outcome":"won"}`},
+		{"PATCH", path, `{"deadline":"soon"}`},
+		{"PATCH", path, `{"title":"x"}`},
+	} {
+		response := a.do(request[0], request[1], token, request[2])
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%v: got %d %s", request, response.Code, response.Body)
+		}
+	}
+}
+
+func TestGetCaseReturnsDocumentsAndResults(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+
+	var detail contract.CaseDetail
+	a.expect(http.StatusOK, "GET", path, token, "", &detail)
+	want := []contract.DocumentFile{{Kind: "bill", PageCount: 1}, {Kind: "eob", PageCount: 1}}
+	if !slices.Equal(detail.Documents, want) || detail.Bill != nil || detail.Eob != nil || detail.Audit != nil {
+		t.Fatalf("got %+v", detail)
+	}
+
+	for kind, data := range map[string]string{"bill": billJSON, "eob": eobJSON} {
+		a.exec(`INSERT INTO app.extractions (case_id, kind, data, unclear_fields, pipeline_version, model_version, prompt_version)
+			SELECT id, $1, $2, jsonb_build_array(jsonb_build_object('path', '/' || $1, 'reason', 'blurred')), '1', '1', '1'
+			FROM app.cases`, kind, data)
+	}
+	a.exec(`INSERT INTO app.audits (case_id, data, rules_version)
+		SELECT id, '{"checks":[{"check":"duplicate_charge","status":"completed"}],"findings":[]}', '1' FROM app.cases`)
+
+	a.expect(http.StatusOK, "GET", path, token, "", &detail)
+	if detail.Bill == nil || detail.Bill.Provider != "Fictional Clinic" ||
+		detail.Eob == nil || detail.Eob.ClaimNumber != "C-1" ||
+		detail.Audit == nil || len(detail.Audit.Checks) != 1 ||
+		detail.UnclearFields == nil || len(*detail.UnclearFields) != 2 || (*detail.UnclearFields)[0].Path != "/bill" {
+		t.Fatalf("got %+v", detail)
+	}
+}
+
+func TestListCaseEventsReturnsThoseAfterTheGivenID(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	var list struct{ Events []contract.CaseEvent }
+
+	response := a.do("GET", path+"/events", token, "")
+	if response.Code != http.StatusOK || response.Body.String() != "{\"events\":[]}\n" {
+		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+
+	a.exec(`INSERT INTO app.case_events (case_id, type, message) SELECT id, 'step', m FROM app.cases, unnest(ARRAY['one','two']) m`)
+	a.expect(http.StatusOK, "GET", path+"/events", token, "", &list)
+	if len(list.Events) != 2 || list.Events[0].Message != "one" {
+		t.Fatalf("got %+v", list)
+	}
+	first := list.Events[0].Id
+	a.expect(http.StatusOK, "GET", path+"/events?after="+strconv.FormatInt(first, 10), token, "", &list)
+	if len(list.Events) != 1 || list.Events[0].Message != "two" {
+		t.Fatalf("got %+v", list)
+	}
+}
+
+func TestGetDocumentReturnsThePDF(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	for _, kind := range []string{"bill", "eob"} {
+		want, err := os.ReadFile(samplesDir + "/er-001/" + kind + ".pdf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := a.do("GET", path+"/documents/"+kind, token, "")
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/pdf" ||
+			!bytes.Equal(response.Body.Bytes(), want) {
+			t.Fatalf("%s: got %d %s", kind, response.Code, response.Header())
+		}
+	}
+	a.expect(http.StatusNotFound, "GET", path+"/documents/letter", token, "", nil)
+}
+
+func TestGetDocumentNeverLeavesTheSamplesDirectory(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	a.exec(`UPDATE app.documents SET storage_path = '../pyproject.toml'`)
+
+	response := a.do("GET", path+"/documents/bill", token, "")
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "[project]") {
+		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+}
+
+func TestStatusChangesFollowTheStateTable(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	allowed := map[string][]string{
+		"disputing": {"ready"},
+		"closed":    {"not_itemized", "ready", "disputing", "failed"},
+	}
+	statuses := []string{
+		"queued", "extracting", "needs_review", "checking", "not_itemized", "ready", "disputing", "failed", "closed",
+	}
+	for target, from := range allowed {
+		for _, status := range statuses {
+			a.exec(`UPDATE app.cases SET status = $1`, status)
+			response := a.do("PATCH", path, token, `{"status":"`+target+`","outcome":"withdrawn"}`)
+			want, wantStatus := http.StatusConflict, status
+			if slices.Contains(from, status) {
+				want, wantStatus = http.StatusOK, target
+			}
+			if response.Code != want || a.count(`app.cases WHERE status = $1`, wantStatus) != 1 {
+				t.Errorf("%s to %s: got %d %s", status, target, response.Code, response.Body)
+			}
+		}
+	}
+}
+
+func TestUpdateCaseRecordsDeadlineAndOutcome(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	var updated contract.Case
+	a.expect(http.StatusOK, "PATCH", path, token, `{"deadline":"2027-01-31"}`, nil)
+	a.expect(http.StatusOK, "PATCH", path, token, `{"outcome":"corrected"}`, &updated)
+	if updated.Deadline == nil || updated.Deadline.Format("2006-01-02") != "2027-01-31" ||
+		updated.Outcome == nil || *updated.Outcome != "corrected" || updated.Status != "queued" ||
+		!updated.UpdatedAt.After(updated.CreatedAt) {
+		t.Fatalf("got %+v", updated)
+	}
+}
+
+func TestChangesAreAudited(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	a.expect(http.StatusOK, "PATCH", path, token, `{"deadline":"2027-01-31"}`, nil)
+	a.expect(http.StatusConflict, "PATCH", path, token, `{"status":"closed"}`, nil)
+	a.expect(http.StatusNoContent, "DELETE", path, token, "", nil)
+
+	for _, action := range []string{"case.created", "case.updated", "case.deleted"} {
+		matching := `app.audit_log l JOIN app.sessions s ON s.id = l.session_id
+			WHERE l.action = $1 AND l.case_id = $2 AND s.token_hash = $3`
+		if got := a.count(matching, action, strings.TrimPrefix(path, "/v1/cases/"), hashToken(token)); got != 1 {
+			t.Errorf("%s: %d records", action, got)
+		}
+	}
+	if a.count("app.audit_log") != 3 {
+		t.Fatal("refused requests must not be recorded as changes")
+	}
+	if a.count(nothingSaved) != 0 {
+		t.Fatal("deleting a case left rows behind")
+	}
+}
+
+func TestASessionHoldsAtMost20CasesEvenWhenCreatedAtOnce(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	for range 15 {
+		a.createCase(token)
+	}
+	codes := make(chan int, 10)
+	var requests sync.WaitGroup
+	for range 10 {
+		requests.Go(func() { codes <- a.do("POST", "/v1/cases", token, `{"sampleId":"er-001"}`).Code })
+	}
+	requests.Wait()
+	close(codes)
+	results := map[int]int{}
+	for code := range codes {
+		results[code]++
+	}
+	if results[http.StatusCreated] != 5 || results[http.StatusConflict] != 5 || a.count("app.cases") != 20 {
+		t.Fatalf("got %v and %d cases", results, a.count("app.cases"))
+	}
+	a.createCase(a.session())
+}
+
+func TestLargeBodiesAreRefused(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	body := `{"sampleId":"` + strings.Repeat("x", maxBodyBytes) + `"}`
+	a.expect(http.StatusRequestEntityTooLarge, "POST", "/v1/cases", token, body, nil)
+
+	// A body sent without a length is cut off while it is read.
+	request := httptest.NewRequest("POST", "/v1/cases", io.MultiReader(strings.NewReader(body)))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	a.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+}
+
+func TestOnlyTheWebAddressMayCallFromABrowser(t *testing.T) {
+	a := newAPI(t)
+	call := func(method, origin string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "/v1/sessions", nil)
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		a.handler.ServeHTTP(response, request)
+		return response
+	}
+
+	preflight := call("OPTIONS", webOrigin)
+	if preflight.Code != http.StatusNoContent ||
+		preflight.Header().Get("Access-Control-Allow-Origin") != webOrigin ||
+		!strings.Contains(preflight.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("got %d %s", preflight.Code, preflight.Header())
+	}
+	if allowed := call("POST", webOrigin); allowed.Code != http.StatusCreated ||
+		allowed.Header().Get("Access-Control-Allow-Origin") != webOrigin {
+		t.Fatalf("got %d %s", allowed.Code, allowed.Header())
+	}
+	for _, origin := range []string{"http://evil.example", webOrigin + ".evil.example", "null"} {
+		for _, method := range []string{"OPTIONS", "POST"} {
+			response := call(method, origin)
+			if response.Code != http.StatusForbidden || response.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Errorf("%s from %s: got %d %s", method, origin, response.Code, response.Header())
+			}
+		}
+	}
+	if a.count("app.sessions") != 1 {
+		t.Fatal("a refused origin created a session")
+	}
+}
+
+func TestResponsesCarrySecurityHeaders(t *testing.T) {
+	a := newAPI(t)
+	for _, path := range []string{"/healthz", "/v1/cases", "/nothing-here"} {
+		header := a.do("GET", path, "", "").Header()
+		for name, want := range map[string]string{
+			"Cache-Control":             "no-store",
+			"Content-Security-Policy":   "default-src 'none'; frame-ancestors 'none'",
+			"Referrer-Policy":           "no-referrer",
+			"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+			"X-Content-Type-Options":    "nosniff",
+			"X-Frame-Options":           "DENY",
+		} {
+			if got := header.Get(name); got != want {
+				t.Errorf("%s %s: got %q", path, name, got)
+			}
+		}
+	}
+}
+
+func TestLogsHoldNoTokensBillTextOrBodies(t *testing.T) {
+	a := newAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	token := a.session()
+	path := a.createCase(token)
+	a.wake()
+	a.do("GET", path+"/documents/bill", token, "")
+	a.do("GET", "/v1/cases?cursor=MARKER-QUERY", token, "")
+	a.do("POST", "/v1/cases", token, `{"MARKER-BODY":1}`)
+	a.do("GET", "/MARKER-PATH", token, "")
+	a.do("GET", path, "MARKER-TOKEN", "")
+	a.do("POST", "/internal/sweep", "MARKER-SECRET", "")
+	a.do("POST", "/internal/sweep", sweepSecret, "")
+
+	// Database errors can quote stored values.
+	a.exec(`CREATE FUNCTION app.refuse() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'MARKER-BILL-TEXT'; END $$`)
+	a.exec(`CREATE TRIGGER refuse BEFORE INSERT ON app.jobs FOR EACH ROW EXECUTE FUNCTION app.refuse()`)
+	a.expect(http.StatusInternalServerError, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, nil)
+	a.exec(`UPDATE app.documents SET storage_path = 'MARKER-STORED-PATH'`)
+	a.expect(http.StatusInternalServerError, "GET", path+"/documents/bill", token, "", nil)
+	a.waker.calls.Wait()
+
+	logs := a.logs.String()
+	for _, expected := range []string{"request failed", "wake failed", `"route":"GET /v1/cases/{caseId}"`} {
+		if !strings.Contains(logs, expected) {
+			t.Fatalf("the logs lack %q:\n%s", expected, logs)
+		}
+	}
+	for _, secret := range []string{token, wakeSecret, sweepSecret, "MARKER", "Example Valley", "er-001"} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("the logs contain %q:\n%s", secret, logs)
+		}
+	}
+}

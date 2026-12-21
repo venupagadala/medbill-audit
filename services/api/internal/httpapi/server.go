@@ -1,26 +1,108 @@
-// Package httpapi serves the routes defined in contracts/openapi.yaml.
+// Package httpapi serves the routes defined in contracts/openapi.yaml, plus the
+// internal ones that are not part of the public contract.
 package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/contract"
 )
 
-// Server implements the generated contract.ServerInterface.
-type Server struct {
-	samples []contract.Sample
+const maxBodyBytes = 64 << 10
+
+// Config holds what the handlers depend on.
+type Config struct {
+	DB          *pgxpool.Pool
+	Samples     []Sample
+	Documents   fs.FS // the directory document storage paths are relative to
+	WebOrigin   string
+	SweepSecret string
+	Waker       *Waker
+	Log         *slog.Logger
 }
 
+// Server implements the generated contract.ServerInterface.
+type Server struct{ Config }
+
 // New returns the API's HTTP handler.
-func New(samples []contract.Sample) http.Handler {
-	return contract.HandlerWithOptions(&Server{samples: samples}, contract.StdHTTPServerOptions{
+func New(config Config) http.Handler {
+	s := &Server{config}
+	mux := http.NewServeMux()
+	contract.HandlerWithOptions(s, contract.StdHTTPServerOptions{
+		BaseRouter:  mux,
+		Middlewares: []contract.MiddlewareFunc{s.requireSession},
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "The request is not valid.")
+			writeInvalid(w)
 		},
 	})
+	return s.guard(mux)
+}
+
+// guard applies what every request gets: logging, security headers, the browser
+// origin rule and the body size limit.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		// Only the route pattern is logged: a raw path or query can hold anything.
+		defer func() {
+			s.Log.Info("request", "method", r.Method, "route", r.Pattern,
+				"status", recorder.status, "duration_ms", time.Since(start).Milliseconds())
+		}()
+
+		header := recorder.Header()
+		header.Set("Cache-Control", "no-store")
+		header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		header.Set("Referrer-Policy", "no-referrer")
+		header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Vary", "Origin")
+
+		// Server-to-server callers send no Origin. A browser on any other site is
+		// refused before it can reach a handler.
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if origin != s.WebOrigin {
+				writeError(recorder, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
+				return
+			}
+			header.Set("Access-Control-Allow-Origin", origin)
+			if r.Method == http.MethodOptions {
+				header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
+				header.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				header.Set("Access-Control-Max-Age", "600")
+				recorder.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+
+		if r.ContentLength > maxBodyBytes {
+			writeTooLarge(recorder)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		next.ServeHTTP(recorder, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
 }
 
 func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
@@ -28,17 +110,67 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) ListSamples(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string][]contract.Sample{"samples": s.samples})
+	samples := make([]contract.Sample, len(s.Samples))
+	for i, sample := range s.Samples {
+		samples[i] = sample.Sample
+	}
+	writeJSON(w, http.StatusOK, map[string][]contract.Sample{"samples": samples})
+}
+
+// decodeBody reads exactly one JSON object with no unknown fields. On failure it
+// writes the response and returns false.
+func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(into)
+	if err == nil {
+		if _, err = decoder.Token(); errors.Is(err, io.EOF) {
+			return true
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeTooLarge(w)
+	} else {
+		writeInvalid(w)
+	}
+	return false
+}
+
+// fail answers 500 and logs what kind of error happened. Error messages are not
+// logged because they can quote stored or submitted values.
+func (s *Server) fail(w http.ResponseWriter, operation string, err error) {
+	s.Log.Error("request failed", "operation", operation, "error_type", errorType(err))
+	writeError(w, http.StatusInternalServerError, "internal_error", "Something went wrong. Please try again.")
+}
+
+func errorType(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return "postgres " + pgErr.Code
+	}
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Error("write response", "error", err)
+		slog.Error("write response", "error_type", errorType(err))
 	}
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, contract.Error{Code: code, Message: message})
+}
+
+func writeInvalid(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_request", "The request is not valid.")
+}
+
+func writeTooLarge(w http.ResponseWriter) {
+	writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "The request is too large.")
 }
