@@ -49,12 +49,12 @@ The visitor can delete a case at any time. Deletion covers the database records,
 
 ## Main records
 
-`sessions` → `cases` → `documents`, `line_items`, `findings`, `messages`, `letters`, `jobs`
+`sessions` → `cases` → `documents`, `extractions`, `audits`, `letters`, `approvals`, `messages`, `jobs`, `case_events`
 
 - Every line item stores its page and position. Every finding links to the line items it relies on.
 - Money is stored as whole cents, never as floating-point numbers.
 - An approval stores a hash of the exact letter text.
-- Findings record the versions of the rules, model and prompt that produced them.
+- Extractions record the pipeline, model and prompt versions. Audits record the rules version.
 
 ## Protection
 

@@ -36,7 +36,8 @@ The checks exist only in Python. The main pipeline and the agent call the same f
 | Go **wakes** Python over HTTP after saving a job | A sleeping free service cannot poll, and a database change cannot wake it | Needs a sweeper for missed calls |
 | Sample results are **computed in advance** and stored | The public demo has only samples, so findings can appear without waiting for the Python service | Must be regenerated when the pipeline changes |
 | The browser polls for progress | Simple, and survives restarts; events are stored as they happen | Slightly less immediate than streaming |
-| OpenAPI for the HTTP contract, JSON Schema for bills and findings | Types for TypeScript, Go and Python are generated from one source | A generation step in CI |
+| One OpenAPI file for the HTTP contract, bills and findings | Types for TypeScript, Go and Python are generated from one source | A generation step in CI |
+| Extracted bills and audit results are stored as JSON documents in the contract's format | They are always read and replaced as a whole | Reports across many bills would need extra tables |
 
 ## How a job runs
 
@@ -47,7 +48,7 @@ The checks exist only in Python. The main pipeline and the agent call the same f
 5. If Python stops, the lease expires. The sweeper asks Go to wake Python again.
 6. After three failed attempts, the job is marked `failed` with a reason the user can understand.
 
-The Python service uses its own database role, limited to the job, extraction, finding and draft tables. It cannot write approvals or audit records.
+The Python service uses its own database role, limited to what jobs need: case status, extractions, audits, letters, messages and events. It cannot write approvals or audit records.
 
 ## Free hosting limits that shape this design
 
@@ -72,8 +73,8 @@ If the Python service is too slow at 0.1 CPU, the fallback is Google Cloud Run, 
 apps/web/          Next.js
 services/api/      Go API and migrations
 services/ai/       Python extraction, checks and agent
-contracts/         OpenAPI and JSON Schema
-data/              Sample generator and answer keys
+contracts/         OpenAPI file and generated Python types
+data/              Fictional codes, sample generator and answer keys
 bench/             Benchmark runner and saved results
 training/          Fine-tuning code
 docs/              Architecture and decisions

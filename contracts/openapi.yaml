@@ -1,0 +1,540 @@
+openapi: 3.0.3
+info:
+  title: medbill-audit API
+  version: 0.1.0
+  description: >
+    The single source for shared types. Go, Python and TypeScript types are generated from this file.
+    Money is always whole US cents. Positions are PDF points measured from the top-left of the page.
+servers:
+  - url: http://localhost:8080
+security:
+  - session: []
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      security: []
+      responses:
+        "200":
+          description: The service is running
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /v1/sessions:
+    post:
+      operationId: createSession
+      summary: Start an anonymous session
+      security: []
+      responses:
+        "201":
+          description: Session created. The token is shown only once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/samples:
+    get:
+      operationId: listSamples
+      security: []
+      responses:
+        "200":
+          description: Sample bills available in the demo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [samples]
+                properties:
+                  samples:
+                    type: array
+                    items: { $ref: "#/components/schemas/Sample" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases:
+    get:
+      operationId: listCases
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: The session's cases, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items: { $ref: "#/components/schemas/Case" }
+                  nextCursor: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createCase
+      summary: Create a case from a sample
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sampleId]
+              properties:
+                sampleId: { type: string }
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Case" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    get:
+      operationId: getCase
+      responses:
+        "200":
+          description: The case with its documents and results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CaseDetail" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateCase
+      summary: Record that a dispute was sent, its deadline or its outcome
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CaseUpdate" }
+      responses:
+        "200":
+          description: Updated case
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Case" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCase
+      responses:
+        "204": { description: Case and its data deleted }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/events:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    get:
+      operationId: listCaseEvents
+      parameters:
+        - name: after
+          in: query
+          description: Return only events with a higher id
+          schema: { type: integer, format: int64, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Progress events, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/CaseEvent" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/confirmations:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    post:
+      operationId: confirmFields
+      summary: Confirm or correct unclear fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fields]
+              properties:
+                fields:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/FieldConfirmation" }
+      responses:
+        "202":
+          description: Saved; the checks will run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Case" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    get:
+      operationId: listMessages
+      responses:
+        "200":
+          description: Conversation, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items: { $ref: "#/components/schemas/Message" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: askQuestion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "202":
+          description: Question saved; the answer arrives as a new message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/letter:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    get:
+      operationId: getLetter
+      responses:
+        "200":
+          description: The current letter
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Letter" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: draftLetter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [findingIds]
+              properties:
+                findingIds:
+                  type: array
+                  description: Findings to dispute. Empty only when requesting an itemized bill.
+                  items: { type: string }
+      responses:
+        "202": { description: Drafting started }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: editLetter
+      summary: Save edits. This removes any approval.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 20000 }
+      responses:
+        "200":
+          description: Saved letter
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Letter" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/letter/approval:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    post:
+      operationId: approveLetter
+      summary: Approve the exact text the user saw
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contentHash]
+              properties:
+                contentHash: { type: string, pattern: "^[0-9a-f]{64}$" }
+      responses:
+        "200":
+          description: Approved letter
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Letter" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    session: { type: http, scheme: bearer }
+  parameters:
+    CaseId:
+      name: caseId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: The request failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, description: "Stable identifier, such as case_not_found" }
+        message: { type: string, description: Safe to show to the user }
+    Session:
+      type: object
+      required: [token, expiresAt]
+      properties:
+        token: { type: string }
+        expiresAt: { type: string, format: date-time }
+    Sample:
+      type: object
+      additionalProperties: false
+      required: [id, title, description, hasEob]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: string }
+        hasEob: { type: boolean }
+    CaseStatus:
+      type: string
+      enum: [queued, extracting, needs_review, checking, not_itemized, ready, disputing, failed, closed]
+    CaseOutcome:
+      type: string
+      enum: [corrected, partly_corrected, not_corrected, withdrawn]
+    Case:
+      type: object
+      required: [id, title, status, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/CaseStatus" }
+        failureReason: { type: string }
+        deadline: { type: string, format: date }
+        outcome: { $ref: "#/components/schemas/CaseOutcome" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CaseUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        status: { type: string, enum: [disputing, closed] }
+        deadline: { type: string, format: date }
+        outcome: { $ref: "#/components/schemas/CaseOutcome" }
+    CaseDetail:
+      type: object
+      required: [case, documents]
+      properties:
+        case: { $ref: "#/components/schemas/Case" }
+        documents:
+          type: array
+          items: { $ref: "#/components/schemas/DocumentFile" }
+        bill: { $ref: "#/components/schemas/Bill" }
+        eob: { $ref: "#/components/schemas/Eob" }
+        unclearFields:
+          type: array
+          items: { $ref: "#/components/schemas/UnclearField" }
+        audit: { $ref: "#/components/schemas/AuditResult" }
+    DocumentKind:
+      type: string
+      enum: [bill, eob]
+    DocumentFile:
+      type: object
+      required: [kind, url, pageCount]
+      properties:
+        kind: { $ref: "#/components/schemas/DocumentKind" }
+        url: { type: string, description: Short-lived link }
+        pageCount: { type: integer, minimum: 1 }
+    CaseEvent:
+      type: object
+      required: [id, type, message, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        type: { type: string, enum: [status, step, tool, error] }
+        message: { type: string }
+        createdAt: { type: string, format: date-time }
+    UnclearField:
+      type: object
+      required: [path, reason]
+      properties:
+        path: { type: string, description: "JSON Pointer, such as /bill/lines/0/chargeCents" }
+        value: { type: string }
+        reason: { type: string }
+        evidence: { $ref: "#/components/schemas/Evidence" }
+    FieldConfirmation:
+      type: object
+      additionalProperties: false
+      required: [path, value]
+      properties:
+        path: { type: string }
+        value: { type: string }
+    Message:
+      type: object
+      required: [id, role, text, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [user, assistant] }
+        text: { type: string }
+        evidence:
+          type: array
+          items: { $ref: "#/components/schemas/Evidence" }
+        createdAt: { type: string, format: date-time }
+    Letter:
+      type: object
+      required: [body, contentHash, updatedAt]
+      properties:
+        body: { type: string }
+        contentHash: { type: string, description: SHA-256 of the UTF-8 body in lowercase hex }
+        approvedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Evidence:
+      type: object
+      additionalProperties: false
+      required: [document, page, box]
+      properties:
+        document: { $ref: "#/components/schemas/DocumentKind" }
+        page: { type: integer, minimum: 1 }
+        box: { $ref: "#/components/schemas/Box" }
+    Box:
+      type: object
+      additionalProperties: false
+      required: [x0, y0, x1, y1]
+      properties:
+        x0: { type: number }
+        y0: { type: number }
+        x1: { type: number }
+        y1: { type: number }
+    Bill:
+      type: object
+      additionalProperties: false
+      required: [provider, accountNumber, statementDate, lines, totals]
+      properties:
+        provider: { type: string }
+        accountNumber: { type: string }
+        statementDate: { type: string, format: date }
+        lines:
+          type: array
+          description: Empty when the bill is not itemized
+          items: { $ref: "#/components/schemas/BillLine" }
+        totals: { $ref: "#/components/schemas/BillTotals" }
+    BillLine:
+      type: object
+      additionalProperties: false
+      required: [id, serviceDate, description, units, chargeCents, evidence]
+      properties:
+        id: { type: string, description: Unique within the case }
+        serviceDate: { type: string, format: date }
+        serviceTime: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+        code: { type: string }
+        modifiers:
+          type: array
+          items: { type: string }
+        description: { type: string }
+        units: { type: integer, minimum: 1 }
+        chargeCents: { type: integer, format: int64, description: Total for the line }
+        evidence: { $ref: "#/components/schemas/Evidence" }
+    BillTotals:
+      type: object
+      additionalProperties: false
+      required: [chargesCents, patientDueCents]
+      properties:
+        chargesCents: { type: integer, format: int64 }
+        adjustmentsCents: { type: integer, format: int64, description: Amount taken off the charges }
+        insurancePaidCents: { type: integer, format: int64 }
+        patientDueCents: { type: integer, format: int64 }
+        patientDueEvidence: { $ref: "#/components/schemas/Evidence" }
+    Eob:
+      type: object
+      additionalProperties: false
+      required: [plan, claimNumber, provider, lines, patientOwesCents]
+      properties:
+        plan: { type: string }
+        claimNumber: { type: string }
+        provider: { type: string }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/EobLine" }
+        patientOwesCents: { type: integer, format: int64 }
+        patientOwesEvidence: { $ref: "#/components/schemas/Evidence" }
+    EobLine:
+      type: object
+      additionalProperties: false
+      required: [id, serviceDate, description, billedCents, allowedCents, planPaidCents, patientOwesCents, evidence]
+      properties:
+        id: { type: string, description: Unique within the case }
+        serviceDate: { type: string, format: date }
+        description: { type: string }
+        billedCents: { type: integer, format: int64 }
+        allowedCents: { type: integer, format: int64 }
+        planPaidCents: { type: integer, format: int64 }
+        patientOwesCents: { type: integer, format: int64 }
+        evidence: { $ref: "#/components/schemas/Evidence" }
+    CheckName:
+      type: string
+      enum: [duplicate_charge, eob_mismatch, high_price, code_conflict]
+    AuditResult:
+      type: object
+      additionalProperties: false
+      required: [checks, findings]
+      properties:
+        checks:
+          type: array
+          description: Every check appears once, including those that could not run
+          items: { $ref: "#/components/schemas/CheckRun" }
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/Finding" }
+    CheckRun:
+      type: object
+      additionalProperties: false
+      required: [check, status]
+      properties:
+        check: { $ref: "#/components/schemas/CheckName" }
+        status: { type: string, enum: [completed, partial, not_run] }
+        reason: { type: string, description: Required unless the status is completed }
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [id, check, confidence, title, explanation, lineIds, evidence]
+      properties:
+        id: { type: string }
+        check: { $ref: "#/components/schemas/CheckName" }
+        confidence: { type: string, enum: [low, medium, high] }
+        title: { type: string }
+        explanation: { type: string }
+        lineIds:
+          type: array
+          description: Bill and EOB lines the finding relies on. Empty for a difference in totals.
+          items: { type: string }
+        amountCents: { type: integer, format: int64, description: Amount in question }
+        evidence:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/Evidence" }

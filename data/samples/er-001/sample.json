@@ -1,0 +1,6 @@
+{
+  "id": "er-001",
+  "title": "Emergency visit with chest image",
+  "description": "An itemized emergency bill with a matching insurance statement.",
+  "hasEob": true
+}

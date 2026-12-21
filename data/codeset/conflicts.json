@@ -1,0 +1,10 @@
+{
+  "notice": "Fictional rules made for this project.",
+  "version": "demo-1",
+  "conflicts": [
+    {"code": "DEMO-202", "includes": "DEMO-203", "effectiveFrom": "2026-01-01", "effectiveTo": null, "modifierAllowed": true, "reason": "The panel already includes the single test."},
+    {"code": "DEMO-301", "includes": "DEMO-302", "effectiveFrom": "2026-01-01", "effectiveTo": null, "modifierAllowed": true, "reason": "The two-view image already includes one view."},
+    {"code": "DEMO-501", "includes": "DEMO-502", "effectiveFrom": "2026-01-01", "effectiveTo": null, "modifierAllowed": true, "reason": "Cleaning is normally part of the repair."},
+    {"code": "DEMO-102", "includes": "DEMO-101", "effectiveFrom": "2026-01-01", "effectiveTo": null, "modifierAllowed": false, "reason": "Only one emergency visit level applies to a visit."}
+  ]
+}

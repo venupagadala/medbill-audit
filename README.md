@@ -126,12 +126,28 @@ These topics were planned in order, with each decision and its reason recorded i
 
 ## Development setup
 
-Found on the development machine on 2026-12-21:
+You need Node 22, pnpm, Go 1.27, uv and Docker (running).
 
-- Apple M4 with 16 GB of memory
-- Node 22.19, Go 1.27 and uv 0.12
-- System Python is 3.9, so use uv to install a newer version
-- Docker is installed, but its version check returned nothing; confirm Docker is running before using it
-- Ollama is not installed
+```bash
+make setup
+make verify
+```
 
-The `vsdlc` tool, which sets up coding standards and CI, has not been run here. It needs a verify command, so run `vsdlc init` once the stack is chosen.
+`make verify` checks generated files, starts a local Postgres, and runs every lint, type check and test, including browser tests. It must pass before a merge.
+
+To run the app, use one terminal for each command, then open http://localhost:3000:
+
+```bash
+make dev-api
+make dev-web
+```
+
+After changing `contracts/openapi.yaml` or a sample's `source.json`, run `make generate`.
+
+| Folder | Contents |
+|---|---|
+| `apps/web` | Next.js interface |
+| `services/api` | Go API and database migrations |
+| `services/ai` | Python service for extraction, checks and the agent |
+| `contracts` | The API and data formats; types are generated from here |
+| `data` | Fictional codes, sample bills and expected findings |

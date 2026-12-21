@@ -1,0 +1,41 @@
+{
+  "findings": [
+    {
+      "check": "duplicate_charge",
+      "lineIds": [
+        "bill-6",
+        "bill-7"
+      ],
+      "amountCents": 14000
+    },
+    {
+      "check": "code_conflict",
+      "lineIds": [
+        "bill-2",
+        "bill-3"
+      ],
+      "amountCents": 1400
+    },
+    {
+      "check": "high_price",
+      "lineIds": [
+        "bill-8"
+      ]
+    },
+    {
+      "check": "eob_mismatch",
+      "lineIds": [],
+      "amountCents": 24000
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "check": "duplicate_charge",
+      "lineIds": [
+        "bill-4",
+        "bill-5"
+      ],
+      "reason": "Different times, and the M1 modifier marks a separate session."
+    }
+  ]
+}

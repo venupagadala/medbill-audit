@@ -1,0 +1,208 @@
+{
+  "plan": "Example Health Plan (fictional)",
+  "claimNumber": "CLAIM-0001",
+  "provider": "Example Valley Hospital (fictional)",
+  "lines": [
+    {
+      "id": "eob-1",
+      "serviceDate": "2026-10-14",
+      "description": "Emergency visit, complex",
+      "billedCents": 117000,
+      "allowedCents": 90000,
+      "planPaidCents": 71200,
+      "patientOwesCents": 18800,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 136.0,
+          "x1": 574.0,
+          "y1": 150.0
+        }
+      }
+    },
+    {
+      "id": "eob-2",
+      "serviceDate": "2026-10-14",
+      "description": "Metabolic blood panel",
+      "billedCents": 4800,
+      "allowedCents": 3600,
+      "planPaidCents": 2880,
+      "patientOwesCents": 720,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 154.0,
+          "x1": 574.0,
+          "y1": 168.0
+        }
+      }
+    },
+    {
+      "id": "eob-3",
+      "serviceDate": "2026-10-14",
+      "description": "Single electrolyte test",
+      "billedCents": 1400,
+      "allowedCents": 1000,
+      "planPaidCents": 800,
+      "patientOwesCents": 200,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 172.0,
+          "x1": 574.0,
+          "y1": 186.0
+        }
+      }
+    },
+    {
+      "id": "eob-4",
+      "serviceDate": "2026-10-14",
+      "description": "Blood count panel",
+      "billedCents": 3600,
+      "allowedCents": 2700,
+      "planPaidCents": 2160,
+      "patientOwesCents": 540,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 190.0,
+          "x1": 574.0,
+          "y1": 204.0
+        }
+      }
+    },
+    {
+      "id": "eob-5",
+      "serviceDate": "2026-10-14",
+      "description": "Blood count panel",
+      "billedCents": 3600,
+      "allowedCents": 2700,
+      "planPaidCents": 2160,
+      "patientOwesCents": 540,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 208.0,
+          "x1": 574.0,
+          "y1": 222.0
+        }
+      }
+    },
+    {
+      "id": "eob-6",
+      "serviceDate": "2026-10-14",
+      "description": "Chest image, two views",
+      "billedCents": 14000,
+      "allowedCents": 10500,
+      "planPaidCents": 8400,
+      "patientOwesCents": 2100,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 226.0,
+          "x1": 574.0,
+          "y1": 240.0
+        }
+      }
+    },
+    {
+      "id": "eob-7",
+      "serviceDate": "2026-10-14",
+      "description": "Chest image, two views",
+      "billedCents": 14000,
+      "allowedCents": 0,
+      "planPaidCents": 0,
+      "patientOwesCents": 0,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 244.0,
+          "x1": 574.0,
+          "y1": 258.0
+        }
+      }
+    },
+    {
+      "id": "eob-8",
+      "serviceDate": "2026-10-14",
+      "description": "IV fluid, first hour",
+      "billedCents": 126000,
+      "allowedCents": 70000,
+      "planPaidCents": 56000,
+      "patientOwesCents": 14000,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 262.0,
+          "x1": 574.0,
+          "y1": 276.0
+        }
+      }
+    },
+    {
+      "id": "eob-9",
+      "serviceDate": "2026-10-14",
+      "description": "IV fluid, additional hour",
+      "billedCents": 19500,
+      "allowedCents": 15000,
+      "planPaidCents": 12000,
+      "patientOwesCents": 3000,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 280.0,
+          "x1": 574.0,
+          "y1": 294.0
+        }
+      }
+    },
+    {
+      "id": "eob-10",
+      "serviceDate": "2026-10-14",
+      "description": "Medical supplies",
+      "billedCents": 8500,
+      "allowedCents": 6500,
+      "planPaidCents": 5200,
+      "patientOwesCents": 1300,
+      "evidence": {
+        "document": "eob",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 298.0,
+          "x1": 574.0,
+          "y1": 312.0
+        }
+      }
+    }
+  ],
+  "patientOwesCents": 41200,
+  "patientOwesEvidence": {
+    "document": "eob",
+    "page": 1,
+    "box": {
+      "x0": 338.0,
+      "y0": 328.0,
+      "x1": 574.0,
+      "y1": 342.0
+    }
+  }
+}
