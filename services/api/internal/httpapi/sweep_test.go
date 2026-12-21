@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/contract"
 )
@@ -109,6 +110,9 @@ func TestSweepDeletesExpiredSessionsAndOldAuditRecords(t *testing.T) {
 	if got.DeletedSessions != 1 || got.DeletedAuditRecords != 1 {
 		t.Fatalf("got %+v", got)
 	}
+	if a.count(`app.audit_log WHERE action = 'case.expired' AND case_id IS NOT NULL AND session_id IS NOT NULL`) != 1 {
+		t.Fatal("a case deleted with its session needs an audit record")
+	}
 	if a.count("app.cases") != 1 || a.count(`app.audit_log WHERE action = 'recent'`) != 1 {
 		t.Fatal("deleted the wrong rows")
 	}
@@ -158,5 +162,48 @@ func TestAFailedQuestionOrDraftLeavesTheCaseAndAddsAnEvent(t *testing.T) {
 		if len(list.Events) != 1 || list.Events[0].Type != "error" || list.Events[0].Message == "" {
 			t.Errorf("%s: got events %+v", kind, list.Events)
 		}
+	}
+}
+
+// waitForBlocked waits until that many connections are waiting for a lock.
+func (a *testAPI) waitForBlocked(connections int) {
+	a.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); a.count(
+		`pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) < connections; {
+		if time.Now().After(deadline) {
+			a.t.Fatalf("%d connections never blocked", connections)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A held job row makes the sweep and the deletion overlap. With different lock
+// orders, Postgres then ends one of them as a deadlock.
+func TestSweepAndDeletionOfTheSameCaseDoNotDeadlock(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	caseID := a.job(token, "extracting", "running", 3, -1)
+	ctx := context.Background()
+	holder, err := a.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `SELECT FROM app.jobs WHERE case_id = $1 FOR UPDATE`, caseID); err != nil {
+		t.Fatal(err)
+	}
+
+	var swept, deleted int
+	var requests sync.WaitGroup
+	requests.Go(func() { swept = a.do("POST", "/internal/sweep", sweepSecret, "").Code })
+	a.waitForBlocked(1)
+	requests.Go(func() { deleted = a.do("DELETE", "/v1/cases/"+caseID, token, "").Code })
+	a.waitForBlocked(2)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requests.Wait()
+	if swept != http.StatusOK || deleted != http.StatusNoContent {
+		t.Fatalf("sweep %d, delete %d", swept, deleted)
 	}
 }

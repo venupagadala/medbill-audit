@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/venupagadala/medbill-audit/services/api/internal/contract"
 )
 
 const (
@@ -43,15 +45,52 @@ func (s *Server) sweep(w http.ResponseWriter, r *http.Request) {
 // cleanUp is safe to run twice at once: each statement changes only rows that
 // still match its condition after any lock on them is released.
 //
+// Every transaction that locks more than one of these locks the session first,
+// then the case, then the job, the order in which a cascading delete takes them.
+// Anything else that writes them must do the same, or the two can deadlock.
+//
 // attempts counts how often the worker has claimed a job.
 func (s *Server) cleanUp(ctx context.Context) (result sweepResult, waiting bool, err error) {
+	if result.Failed, result.Requeued, err = s.recoverJobs(ctx); err != nil {
+		return result, false, err
+	}
+	if result.DeletedSessions, err = s.deleteExpiredSessions(ctx); err != nil {
+		return result, false, err
+	}
+	tag, err := s.DB.Exec(ctx, `DELETE FROM app.audit_log WHERE created_at < now() - make_interval(days => $1)`,
+		auditRetentionDays)
+	if err != nil {
+		return result, false, err
+	}
+	result.DeletedAuditRecords = tag.RowsAffected()
+	err = s.DB.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.jobs WHERE status = 'queued')`).Scan(&waiting)
+	return result, waiting, err
+}
+
+// recoverJobs fails the jobs that are out of attempts and requeues the other
+// expired ones.
+func (s *Server) recoverJobs(ctx context.Context) (failed, requeued int64, err error) {
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// The cases are locked before any of their jobs, and only jobs of locked
+		// cases are changed.
+		rows, err := tx.Query(ctx, `SELECT id FROM app.cases WHERE id IN (
+				SELECT case_id FROM app.jobs
+				WHERE (status = 'running' AND lease_expires_at < now()) OR (status = 'queued' AND attempts >= $1)
+			) ORDER BY id FOR NO KEY UPDATE`, maxJobAttempts)
+		if err != nil {
+			return err
+		}
+		cases, err := pgx.CollectRows(rows, pgx.RowTo[contract.CaseId])
+		if err != nil {
+			return err
+		}
 		// Only reading and checking a bill fail the case, and only while it is being
 		// processed. A question or letter draft leaves it alone and says so in an event.
-		err := tx.QueryRow(ctx, `WITH failed AS (
+		err = tx.QueryRow(ctx, `WITH failed AS (
 				UPDATE app.jobs SET status = 'failed', lease_expires_at = NULL,
 					last_error = 'attempts exhausted', updated_at = now()
-				WHERE attempts >= $1 AND (status = 'queued' OR (status = 'running' AND lease_expires_at < now()))
+				WHERE case_id = ANY($3) AND attempts >= $1
+					AND (status = 'queued' OR (status = 'running' AND lease_expires_at < now()))
 				RETURNING case_id, kind
 			), stopped AS (
 				UPDATE app.cases SET status = 'failed', failure_reason = $2, updated_at = now()
@@ -67,28 +106,43 @@ func (s *Server) cleanUp(ctx context.Context) (result sweepResult, waiting bool,
 					ELSE 'The letter could not be drafted. Please try again.' END
 				FROM failed WHERE kind IN ('answer', 'draft_letter')
 			)
-			SELECT count(*) FROM failed`, maxJobAttempts, failureReason).Scan(&result.Failed)
+			SELECT count(*) FROM failed`, maxJobAttempts, failureReason, cases).Scan(&failed)
 		if err != nil {
 			return err
 		}
-		for _, step := range []struct {
-			count *int64
-			sql   string
-			args  []any
-		}{
-			{&result.Requeued, `UPDATE app.jobs SET status = 'queued', lease_expires_at = NULL, updated_at = now()
-				WHERE status = 'running' AND lease_expires_at < now() AND attempts < $1`, []any{maxJobAttempts}},
-			{&result.DeletedSessions, `DELETE FROM app.sessions WHERE expires_at <= now()`, nil},
-			{&result.DeletedAuditRecords, `DELETE FROM app.audit_log WHERE created_at < now() - make_interval(days => $1)`,
-				[]any{auditRetentionDays}},
-		} {
-			tag, err := tx.Exec(ctx, step.sql, step.args...)
-			if err != nil {
-				return err
-			}
-			*step.count = tag.RowsAffected()
-		}
-		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.jobs WHERE status = 'queued')`).Scan(&waiting)
+		tag, err := tx.Exec(ctx, `UPDATE app.jobs SET status = 'queued', lease_expires_at = NULL, updated_at = now()
+			WHERE case_id = ANY($2) AND status = 'running' AND lease_expires_at < now() AND attempts < $1`,
+			maxJobAttempts, cases)
+		requeued = tag.RowsAffected()
+		return err
 	})
-	return result, waiting, err
+	return failed, requeued, err
+}
+
+// deleteExpiredSessions removes them with everything they own, recording each
+// case deleted that way.
+func (s *Server) deleteExpiredSessions(ctx context.Context) (deleted int64, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM app.sessions WHERE expires_at <= now() ORDER BY id FOR UPDATE`)
+		if err != nil {
+			return err
+		}
+		sessions, err := pgx.CollectRows(rows, pgx.RowTo[contract.CaseId])
+		if err != nil {
+			return err
+		}
+		// Locking the cases skips any the user is deleting at this moment.
+		_, err = tx.Exec(ctx, `WITH doomed AS (
+				SELECT id, session_id FROM app.cases WHERE session_id = ANY($1) ORDER BY id FOR UPDATE
+			)
+			INSERT INTO app.audit_log (session_id, case_id, action) SELECT session_id, id, 'case.expired' FROM doomed`,
+			sessions)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM app.sessions WHERE id = ANY($1)`, sessions)
+		deleted = tag.RowsAffected()
+		return err
+	})
+	return deleted, err
 }
