@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +30,9 @@ const (
 	shutdownTimeout  = 10 * time.Second
 	minSecretLength  = 32
 )
+
+// Secrets written in this public repository for local use.
+var publishedSecrets = []string{"local-wake-secret-not-for-production", "local-sweep-secret-not-for-production"}
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -45,18 +51,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// Errors name the variable and never its value.
-	for _, name := range []string{"AI_WAKE_SECRET", "SWEEP_SECRET"} {
-		if len(env[name]) < minSecretLength {
-			return fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
-		}
+	config, err := poolConfig(env["DATABASE_URL"])
+	if err != nil {
+		return err
 	}
-	for _, name := range []string{"WEB_ORIGIN", "AI_URL"} {
-		u, err := url.Parse(env[name])
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-			env[name] != u.Scheme+"://"+u.Host {
-			return fmt.Errorf("%s must look like https://host[:port], with no path", name)
-		}
+	if err := checkSettings(env, config.ConnConfig); err != nil {
+		return err
 	}
 
 	// os.Root keeps every document read inside the directory, symlinks included.
@@ -70,10 +70,6 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	config, err := poolConfig(env["DATABASE_URL"])
-	if err != nil {
-		return err
-	}
 	db, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return err
@@ -111,6 +107,46 @@ func run(log *slog.Logger) error {
 		shutdown(server, func() { waker.Close(); db.Close() }, shutdownTimeout, log)
 		return nil
 	}
+}
+
+// checkSettings refuses values that are unsafe. Its errors name the variable and
+// never its value.
+func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
+	hosted := !isLocal(database.Host)
+	for _, fallback := range database.Fallbacks {
+		hosted = hosted || !isLocal(fallback.Host)
+	}
+	for _, name := range []string{"WEB_ORIGIN", "AI_URL"} {
+		u, err := url.Parse(env[name])
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			env[name] != u.Scheme+"://"+u.Host {
+			return fmt.Errorf("%s must look like https://host[:port], with no path", name)
+		}
+		if !isLocal(u.Hostname()) {
+			hosted = true
+			if u.Scheme != "https" {
+				return fmt.Errorf("%s must use https when it is not local", name)
+			}
+		}
+	}
+	for _, name := range []string{"AI_WAKE_SECRET", "SWEEP_SECRET"} {
+		if len(env[name]) < minSecretLength {
+			return fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
+		}
+		if hosted && slices.Contains(publishedSecrets, env[name]) {
+			return fmt.Errorf("%s is a published placeholder; set a random value", name)
+		}
+	}
+	if env["AI_WAKE_SECRET"] == env["SWEEP_SECRET"] {
+		return errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
+	}
+	return nil
+}
+
+// isLocal reports whether a host is this machine. A path is a Unix socket.
+func isLocal(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback()) || strings.HasPrefix(host, "/")
 }
 
 // shutdown returns within limit. Requests still running then are cut off, which

@@ -25,8 +25,8 @@ import (
 func validEnv() map[string]string {
 	return map[string]string{
 		"DATABASE_URL":   "postgres://localhost:1/none",
-		"WEB_ORIGIN":     "http://web.example",
-		"AI_URL":         "http://ai.example",
+		"WEB_ORIGIN":     "http://localhost:3000",
+		"AI_URL":         "http://127.0.0.1:8081",
 		"AI_WAKE_SECRET": "test-wake-secret-0123456789abcdef",
 		"SWEEP_SECRET":   "test-sweep-secret-0123456789abcdef",
 		"SAMPLES_DIR":    "../../../../data/samples",
@@ -117,6 +117,67 @@ func TestShutdownKeepsToItsLimit(t *testing.T) {
 		case <-ended:
 		case <-time.After(5 * time.Second):
 			t.Fatal(name + " did not end")
+		}
+	}
+}
+
+func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
+	hosted := map[string]string{
+		"DATABASE_URL": "postgres://db.example/medbill",
+		"WEB_ORIGIN":   "https://web.example",
+		"AI_URL":       "https://ai.example",
+	}
+	tests := []struct {
+		name, variable, value, refused string
+	}{
+		{"all local with placeholders", "", "", ""},
+		{"hosted with real secrets", "hosted", "", ""},
+		{"http web origin", "WEB_ORIGIN", "http://web.example", "WEB_ORIGIN"},
+		{"http AI service", "AI_URL", "http://ai.example", "AI_URL"},
+		{"placeholder with a hosted database", "DATABASE_URL", hosted["DATABASE_URL"], "placeholder"},
+		{"placeholder with a second, hosted database host", "DATABASE_URL",
+			"postgres://localhost,db.example/medbill", "placeholder"},
+		{"placeholder with a hosted web origin", "WEB_ORIGIN", hosted["WEB_ORIGIN"], "placeholder"},
+		{"placeholder with a hosted AI service", "AI_URL", hosted["AI_URL"], "placeholder"},
+		{"one secret for both", "SWEEP_SECRET", publishedSecrets[0], "different"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := validEnv()
+			env["AI_WAKE_SECRET"], env["SWEEP_SECRET"] = publishedSecrets[0], publishedSecrets[1]
+			switch tt.variable {
+			case "":
+			case "hosted":
+				env = validEnv()
+				for name, value := range hosted {
+					env[name] = value
+				}
+			default:
+				env[tt.variable] = tt.value
+			}
+			config, err := poolConfig(env["DATABASE_URL"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkSettings(env, config.ConnConfig)
+			if (tt.refused == "" && err != nil) || (tt.refused != "" && (err == nil || !strings.Contains(err.Error(), tt.refused))) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+// The local commands must use exactly the values that hosted settings refuse.
+func TestThePublishedPlaceholdersAreTheOnesRefused(t *testing.T) {
+	for _, file := range []string{"../../../../.env.example", "../../../../Makefile", "../../../../apps/web/playwright.config.ts"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range publishedSecrets {
+			if !strings.Contains(string(data), secret) {
+				t.Errorf("%s does not use %s", file, secret)
+			}
 		}
 	}
 }
