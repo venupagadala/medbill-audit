@@ -2,7 +2,9 @@
   "schema": 1,
   "kind": "own",
   "mainBranch": "main",
-  "remotes": {},
+  "remotes": {
+    "origin": "https://github.com/venupagadala/medbill-audit.git"
+  },
   "verify": "make verify",
   "e2e": "cd apps/web && pnpm e2e",
   "autonomy": "L0",
