@@ -1,0 +1,22 @@
+{
+  "notice": "Fictional codes, prices and rules made for this project. They are not CPT, HCPCS or UB-04 codes.",
+  "version": "demo-1",
+  "codes": [
+    {"code": "DEMO-101", "description": "Emergency visit, basic", "referencePriceCents": 32000, "maxUnitsPerDay": 1},
+    {"code": "DEMO-102", "description": "Emergency visit, complex", "referencePriceCents": 78000, "maxUnitsPerDay": 1},
+    {"code": "DEMO-201", "description": "Blood count panel", "referencePriceCents": 2400, "maxUnitsPerDay": 4},
+    {"code": "DEMO-202", "description": "Metabolic blood panel", "referencePriceCents": 3100, "maxUnitsPerDay": 4},
+    {"code": "DEMO-203", "description": "Single electrolyte test", "referencePriceCents": 900, "maxUnitsPerDay": 4},
+    {"code": "DEMO-301", "description": "Chest image, two views", "referencePriceCents": 9500, "maxUnitsPerDay": 2},
+    {"code": "DEMO-302", "description": "Chest image, one view", "referencePriceCents": 6000, "maxUnitsPerDay": 3},
+    {"code": "DEMO-401", "description": "IV fluid, first hour", "referencePriceCents": 21000, "maxUnitsPerDay": 1},
+    {"code": "DEMO-402", "description": "IV fluid, additional hour", "referencePriceCents": 6500, "maxUnitsPerDay": 8},
+    {"code": "DEMO-501", "description": "Wound repair, simple", "referencePriceCents": 26000, "maxUnitsPerDay": 1},
+    {"code": "DEMO-502", "description": "Wound cleaning", "referencePriceCents": 11000, "maxUnitsPerDay": 2},
+    {"code": "DEMO-901", "description": "Medical supplies", "referencePriceCents": null, "maxUnitsPerDay": null}
+  ],
+  "modifiers": [
+    {"code": "M1", "description": "Separate session on the same day"},
+    {"code": "M2", "description": "Different body site"}
+  ]
+}

@@ -1,0 +1,11 @@
+package: contract
+output: internal/contract/contract.gen.go
+generate:
+  models: true
+  std-http-server: true
+output-options:
+  skip-prune: true
+  # Routes this service implements. Add an operation here when you implement it.
+  include-operation-ids:
+    - getHealth
+    - listSamples

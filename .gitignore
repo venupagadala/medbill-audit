@@ -21,3 +21,12 @@ playwright-report/
 *.gguf
 
 .DS_Store
+
+# Local tool caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+
+# Checkouts used by parallel agents
+/.worktrees/

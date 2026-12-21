@@ -1,0 +1,26 @@
+[tool.uv.workspace]
+members = ["contracts/python", "data", "services/ai"]
+
+[dependency-groups]
+dev = ["datamodel-code-generator>=0.30", "mypy>=1.15", "pytest>=8", "ruff>=0.11", "pyyaml>=6"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["contracts/python/src/medbill_contracts/models.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+per-file-ignores = { "**/tests/**" = ["S101"] }
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+
+[[tool.mypy.overrides]]
+module = ["reportlab.*", "pdfplumber.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["data/tests", "services/ai/tests"]
+addopts = "--import-mode=importlib"

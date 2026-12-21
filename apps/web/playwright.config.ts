@@ -1,0 +1,33 @@
+import { defineConfig, devices } from "@playwright/test";
+
+// Uses four ports in a row. Set E2E_PORT to run several checkouts at once.
+const WEB_PORT = Number(process.env.E2E_PORT ?? 13000);
+const WEB_WITHOUT_API_PORT = WEB_PORT + 1;
+const API_PORT = WEB_PORT + 2;
+const UNUSED_PORT = WEB_PORT + 3;
+export const WEB_URL = `http://localhost:${WEB_PORT}`;
+export const WEB_WITHOUT_API_URL = `http://localhost:${WEB_WITHOUT_API_PORT}`;
+
+export default defineConfig({
+  testDir: "e2e",
+  forbidOnly: Boolean(process.env.CI),
+  use: { ...devices["Desktop Chrome"], trace: "retain-on-failure" },
+  webServer: [
+    {
+      command: "go run ./cmd/api",
+      cwd: "../../services/api",
+      env: { PORT: String(API_PORT), SAMPLES_DIR: "../../data/samples" },
+      url: `http://localhost:${API_PORT}/healthz`,
+    },
+    {
+      command: `pnpm start --port ${WEB_PORT}`,
+      env: { API_URL: `http://localhost:${API_PORT}` },
+      url: WEB_URL,
+    },
+    {
+      command: `pnpm start --port ${WEB_WITHOUT_API_PORT}`,
+      env: { API_URL: `http://localhost:${UNUSED_PORT}` },
+      port: WEB_WITHOUT_API_PORT,
+    },
+  ],
+});

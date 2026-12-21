@@ -1,0 +1,215 @@
+{
+  "provider": "Example Valley Hospital (fictional)",
+  "accountNumber": "SAMPLE-0001",
+  "statementDate": "2026-11-05",
+  "lines": [
+    {
+      "id": "bill-1",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:20",
+      "code": "DEMO-102",
+      "description": "Emergency visit, complex",
+      "units": 1,
+      "chargeCents": 117000,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 136.0,
+          "x1": 574.0,
+          "y1": 150.0
+        }
+      }
+    },
+    {
+      "id": "bill-2",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-202",
+      "description": "Metabolic blood panel",
+      "units": 1,
+      "chargeCents": 4800,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 154.0,
+          "x1": 574.0,
+          "y1": 168.0
+        }
+      }
+    },
+    {
+      "id": "bill-3",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-203",
+      "description": "Single electrolyte test",
+      "units": 1,
+      "chargeCents": 1400,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 172.0,
+          "x1": 574.0,
+          "y1": 186.0
+        }
+      }
+    },
+    {
+      "id": "bill-4",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "18:45",
+      "code": "DEMO-201",
+      "description": "Blood count panel",
+      "units": 1,
+      "chargeCents": 3600,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 190.0,
+          "x1": 574.0,
+          "y1": 204.0
+        }
+      }
+    },
+    {
+      "id": "bill-5",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "22:10",
+      "code": "DEMO-201",
+      "modifiers": [
+        "M1"
+      ],
+      "description": "Blood count panel",
+      "units": 1,
+      "chargeCents": 3600,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 208.0,
+          "x1": 574.0,
+          "y1": 222.0
+        }
+      }
+    },
+    {
+      "id": "bill-6",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:05",
+      "code": "DEMO-301",
+      "description": "Chest image, two views",
+      "units": 1,
+      "chargeCents": 14000,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 226.0,
+          "x1": 574.0,
+          "y1": 240.0
+        }
+      }
+    },
+    {
+      "id": "bill-7",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:05",
+      "code": "DEMO-301",
+      "description": "Chest image, two views",
+      "units": 1,
+      "chargeCents": 14000,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 244.0,
+          "x1": 574.0,
+          "y1": 258.0
+        }
+      }
+    },
+    {
+      "id": "bill-8",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "19:30",
+      "code": "DEMO-401",
+      "description": "IV fluid, first hour",
+      "units": 1,
+      "chargeCents": 126000,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 262.0,
+          "x1": 574.0,
+          "y1": 276.0
+        }
+      }
+    },
+    {
+      "id": "bill-9",
+      "serviceDate": "2026-10-14",
+      "serviceTime": "20:30",
+      "code": "DEMO-402",
+      "description": "IV fluid, additional hour",
+      "units": 2,
+      "chargeCents": 19500,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 280.0,
+          "x1": 574.0,
+          "y1": 294.0
+        }
+      }
+    },
+    {
+      "id": "bill-10",
+      "serviceDate": "2026-10-14",
+      "code": "DEMO-901",
+      "description": "Medical supplies",
+      "units": 1,
+      "chargeCents": 8500,
+      "evidence": {
+        "document": "bill",
+        "page": 1,
+        "box": {
+          "x0": 38.0,
+          "y0": 298.0,
+          "x1": 574.0,
+          "y1": 312.0
+        }
+      }
+    }
+  ],
+  "totals": {
+    "chargesCents": 312400,
+    "adjustmentsCents": 110400,
+    "insurancePaidCents": 136800,
+    "patientDueCents": 65200,
+    "patientDueEvidence": {
+      "document": "bill",
+      "page": 1,
+      "box": {
+        "x0": 338.0,
+        "y0": 382.0,
+        "x1": 574.0,
+        "y1": 396.0
+      }
+    }
+  }
+}
