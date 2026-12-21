@@ -38,6 +38,7 @@ type Server struct{ Config }
 func New(config Config) http.Handler {
 	s := &Server{config}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /internal/sweep", s.sweep)
 	contract.HandlerWithOptions(s, contract.StdHTTPServerOptions{
 		BaseRouter:  mux,
 		Middlewares: []contract.MiddlewareFunc{s.requireSession},
