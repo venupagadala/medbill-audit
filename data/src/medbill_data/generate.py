@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from medbill_data.layouts import BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Layout
-from medbill_data.render import Patient, printed_name, render_bill, render_eob, write_documents
+from medbill_data.patients import POOLS, Patient, patient
+from medbill_data.render import printed_name, render_bill, render_eob, write_documents
 
 DATA = Path(__file__).parents[2]
 CODESET = DATA / "codeset"
@@ -43,13 +44,6 @@ SCENARIOS: tuple[tuple[str, ...] | None, ...] = (
 )
 LONG_BILL_SHARE = 0.2
 EOB_SHARE = 0.5
-
-GIVEN = ["Avery", "Blair", "Carmen", "Devon", "Elliot", "Farah", "Gideon", "Harper", "Imani"]
-SURNAMES = ["Quillfeather", "Vantablum", "Orrenshaw", "Delacroft", "Mirewood", "Thistlegate"]
-STREETS = ["Placeholder Lane", "Sample Court", "Specimen Road", "Mockingbird Test Way"]
-TOWNS = ["Sampleton", "Fauxbridge", "Testerly", "North Example"]
-PROVIDERS = ["Example Valley Hospital", "Sample Ridge Medical Center", "Mockford General Hospital"]
-PLANS = ["Example Health Plan", "Sample Mutual Benefits"]
 
 Line = dict[str, Any]
 Share = tuple[int, int, int]  # allowed, plan paid and patient share of one charge
@@ -188,20 +182,6 @@ def _ordered(rng: random.Random, lines: list[Line], layout: Layout) -> list[Line
     return sorted(lines, key=lambda line: (line["serviceDate"], line.get("serviceTime", "")))
 
 
-def _patient(rng: random.Random) -> Patient:
-    given, surname = rng.choice(GIVEN), rng.choice(SURNAMES)
-    born = date(1940, 1, 1) + timedelta(days=rng.randrange(23000))
-    return {
-        "name": f"{given} {surname}",
-        "given": given,
-        "surname": surname,
-        "street": f"{rng.randrange(100, 9999)} {rng.choice(STREETS)}",
-        "city": f"{rng.choice(TOWNS)}, ZZ 00{rng.randrange(100, 500)}",
-        "birthDate": born.isoformat(),
-        "memberNumber": f"MBR-{rng.randrange(10**8, 10**9)}",
-    }
-
-
 def _insurance(rng: random.Random, charge: int) -> Share:
     allowed = round(charge * rng.uniform(0.55, 0.85))
     paid = allowed * 8 // 10
@@ -279,10 +259,10 @@ def _bill_source(
 
 
 def _eob_source(
-    rng: random.Random, provider: str, lines: list[Line], shares: list[Share]
+    rng: random.Random, plan: str, provider: str, lines: list[Line], shares: list[Share]
 ) -> dict[str, Any]:
     return {
-        "plan": f"{rng.choice(PLANS)} (fictional)",
+        "plan": f"{plan} (fictional)",
         "claimNumber": f"CLM-{rng.randrange(10**6, 10**7)}",
         "provider": provider,
         "lines": [
@@ -307,7 +287,7 @@ def _identity(patient: Patient, layouts: list[Layout]) -> dict[str, list[str]]:
     """Every identity string exactly as printed, so that masking can be tested against it."""
     return {
         "names": sorted({printed_name(patient, layout) for layout in layouts}),
-        "addressLines": [patient["street"], patient["city"]],
+        "addressLines": [patient[key] for key in ("street", "unit", "city") if patient[key]],
         "birthDates": sorted({layout.day(patient["birthDate"]) for layout in layouts}),
         "memberNumbers": [patient["memberNumber"]],
     }
@@ -333,20 +313,22 @@ def write_sample(
         key["findings"].append(_plant_mismatch(rng, totals))
 
     directory.mkdir(parents=True)
-    patient = _patient(rng)
-    provider = f"{rng.choice(PROVIDERS)} (fictional)"
+    pool = POOLS[bill_layout.split]
+    person = patient(rng, pool)
+    provider = f"{rng.choice(pool.providers)} (fictional)"
     printed = [] if errors is None else lines
     source = _bill_source(rng, provider, printed, totals, builder.dates[-1])
-    bill = render_bill(source, directory / "bill.pdf", bill_layout, patient)
+    bill = render_bill(source, directory / "bill.pdf", bill_layout, person)
     write_documents(directory, {"bill": bill})
     layouts = [bill_layout]
     if has_eob:
-        source = _eob_source(rng, provider, lines, shares)
-        eob = render_eob(source, directory / "eob.pdf", eob_layout, patient)
+        plan = rng.choice(pool.plans)
+        source = _eob_source(rng, plan, provider, lines, shares)
+        eob = render_eob(source, directory / "eob.pdf", eob_layout, person)
         write_documents(directory, {"eob": eob})
         layouts.append(eob_layout)
 
-    for name, value in (("identity", _identity(patient, layouts)), ("expected", key)):
+    for name, value in (("identity", _identity(person, layouts)), ("expected", key)):
         (directory / f"{name}.json").write_text(json.dumps(value, indent=2) + "\n")
     return has_eob
 

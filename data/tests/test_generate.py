@@ -16,6 +16,7 @@ from medbill_data import generate as generator
 from medbill_data.complete import known
 from medbill_data.generate import CODES, ERRORS, RULES, generate, write_sample
 from medbill_data.layouts import BILL_CLASSIC, BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Column, Layout
+from medbill_data.patients import POOLS
 from medbill_data.render import Page
 
 REPO = Path(__file__).parents[2]
@@ -50,16 +51,25 @@ def load(path: Path, split: str, bill_layout: str, eob_layout: str | None) -> Ge
 
 
 @pytest.fixture(scope="module")
-def samples(tmp_path_factory: pytest.TempPathFactory) -> list[Generated]:
-    out = tmp_path_factory.mktemp("sets")
+def large_sets(tmp_path_factory: pytest.TempPathFactory) -> list[Generated]:
+    """Enough bills per split for rare forms and combinations to occur."""
+    return load_sets(tmp_path_factory.mktemp("large"), count=80)
+
+
+def load_sets(out: Path, count: int) -> list[Generated]:
     loaded = []
     for split in SPLITS:
-        generate(out, split, count=16, seed=7)
+        generate(out, split, count=count, seed=7)
         manifest = json.loads((out / split / "manifest.json").read_text())
         for entry in manifest["samples"]:
             path = out / split / entry["id"]
             loaded.append(load(path, split, entry["billLayout"], entry["eobLayout"]))
     return loaded
+
+
+@pytest.fixture(scope="module")
+def samples(tmp_path_factory: pytest.TempPathFactory) -> list[Generated]:
+    return load_sets(tmp_path_factory.mktemp("sets"), count=16)
 
 
 def run_cli(out: Path, seed: int, hash_seed: str = "0") -> subprocess.CompletedProcess[str]:
@@ -224,6 +234,50 @@ def test_identity_is_printed_but_never_in_the_json(samples: list[Generated]) -> 
             for value in values:
                 assert value in printed, (sample.path.name, value)
                 assert value not in data, (sample.path.name, value)
+
+
+def test_splits_share_no_identity(large_sets: list[Generated]) -> None:
+    for field in range(len(POOLS["training"])):
+        values = [set(POOLS[split][field]) for split in SPLITS]
+        assert len(set.union(*values)) == sum(map(len, values))
+    seen: dict[str, set[str]] = {split: set() for split in SPLITS}
+    for sample in large_sets:
+        printed = [*sample.identity["names"], *sample.identity["addressLines"]]
+        # Numbers and initials are random, so compare the words that come from the pools.
+        for word in re.findall(r"[A-Za-z'-]{4,}", " ".join(printed)):
+            seen[sample.split].add(word)
+    shared_forms = {"Apt", "Unit", "Suite", "Test", "Sample", "North", "City", "West", "Port"}
+    shared_forms |= {"Way", "Lane", "Road", "Court", "Drive", "Street", "Springs", "Falls"}
+    for first, second in (("training", "validation"), ("training", "test"), ("validation", "test")):
+        assert not (seen[first] & seen[second]) - shared_forms, (first, second)
+
+
+def test_names_and_addresses_take_varied_forms(large_sets: list[Generated]) -> None:
+    forms = {
+        "middle initial": r" [A-Z]\.",
+        "hyphen": r"[a-z]-[A-Z]",
+        "apostrophe": r"[A-Z]'[A-Z]",
+        "suffix": r"Jr\.|Sr\.|III",
+        "apartment line": r"^(Apt|Unit|Suite) ",
+        "ZIP+4": r"ZZ \d{5}-\d{4}$",
+    }
+    for split in SPLITS:
+        printed = [
+            value
+            for sample in large_sets
+            if sample.split == split
+            for value in (*sample.identity["names"], *sample.identity["addressLines"])
+        ]
+        for form, pattern in forms.items():
+            assert any(re.search(pattern, value) for value in printed), (split, form)
+
+
+def test_nothing_is_printed_outside_the_margins(large_sets: list[Generated]) -> None:
+    patient_right = [s for s in large_sets if s.bill_layout.header == "patient_right"]
+    for sample in patient_right:
+        with pdfplumber.open(sample.path / "bill.pdf") as document:
+            page = document.pages[0]
+            assert max(char["x1"] for char in page.chars) <= page.width - 39, sample.path.name
 
 
 def check_evidence(sample: Generated) -> None:

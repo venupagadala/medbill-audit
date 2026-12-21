@@ -18,6 +18,7 @@ from medbill_data.layouts import (
     Column,
     Layout,
 )
+from medbill_data.patients import Patient
 
 LEFT, MARGIN = 40, 40
 ROW_HEIGHT = 18
@@ -27,7 +28,6 @@ FONTS = {
     "Courier": ("Courier", "Courier-Bold"),
 }
 NOTICE = "Fictional sample. Not a real patient, provider, plan or billing code."
-Patient = dict[str, str]  # name, surname, given, street, city, birthDate, memberNumber
 
 
 class Page:
@@ -137,8 +137,7 @@ def _header(
     if patient:
         person = [
             f"{layout.patient_label}: {printed_name(patient, layout)}",
-            patient["street"],
-            patient["city"],
+            *(patient[key] for key in ("street", "unit", "city") if patient[key]),
             f"{layout.birth_label}: {layout.day(patient['birthDate'])}",
             f"{layout.member_label}: {patient['memberNumber']}",
         ]
@@ -152,7 +151,9 @@ def _header(
     elif layout.header == "patient_right":
         page.block(LEFT, [*references, *after])
         left_end, page.y = page.y, top
-        page.block(page.right - 200, person)
+        # A long line moves the column left so that it stays on the page.
+        widths = [page.canvas.stringWidth(v, FONTS[layout.font][False], 9) for v in person]
+        page.block(page.right - max([200, *widths]), person)
         page.y = max(page.y, left_end)
     else:
         page.block(LEFT, [*references, *after, *person])
@@ -161,7 +162,8 @@ def _header(
 
 def printed_name(patient: Patient, layout: Layout) -> str:
     if layout.surname_first:
-        return f"{patient['surname']}, {patient['given']}"
+        parts = (patient["surname"], patient["given"], patient["suffix"])
+        return ", ".join(part for part in parts if part)
     return patient["name"]
 
 
