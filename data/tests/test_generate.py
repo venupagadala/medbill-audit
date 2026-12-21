@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import random
@@ -10,6 +11,7 @@ from typing import Any, NamedTuple
 import pdfplumber
 import pytest
 from medbill_contracts.models import Bill, Eob, Evidence
+from medbill_data import generate as generator
 from medbill_data.complete import known
 from medbill_data.generate import CODES, ERRORS, RULES, generate, write_sample
 from medbill_data.layouts import BILL_CLASSIC, BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Column, Layout
@@ -319,6 +321,16 @@ def test_overlapping_columns_are_refused(tmp_path: Path) -> None:
     columns = (Column("a", "A", 40), Column("b", "B", 60))
     with pytest.raises(ValueError, match="columns overlap"):
         page.row(columns, ["a long value", "another"])
+
+
+def test_generator_functions_stay_small() -> None:
+    tree = ast.parse(Path(generator.__file__).read_text())
+    sizes = {
+        node.name: known(node.end_lineno) - node.lineno + 1
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert {name: size for name, size in sizes.items() if size > 40} == {}
 
 
 def test_generated_sets_are_not_committed() -> None:

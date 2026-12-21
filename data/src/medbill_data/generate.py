@@ -52,6 +52,7 @@ PROVIDERS = ["Example Valley Hospital", "Sample Ridge Medical Center", "Mockford
 PLANS = ["Example Health Plan", "Sample Mutual Benefits"]
 
 Line = dict[str, Any]
+Share = tuple[int, int, int]  # allowed, plan paid and patient share of one charge
 
 
 class _Builder:
@@ -201,11 +202,115 @@ def _patient(rng: random.Random) -> Patient:
     }
 
 
-def _insurance(rng: random.Random, charge: int) -> tuple[int, int, int]:
-    """Allowed, plan paid and patient share of one charge."""
+def _insurance(rng: random.Random, charge: int) -> Share:
     allowed = round(charge * rng.uniform(0.55, 0.85))
     paid = allowed * 8 // 10
     return allowed, paid, allowed - paid
+
+
+def _plan_lines(
+    rng: random.Random, layout: Layout, errors: tuple[str, ...] | None, long: bool
+) -> _Builder:
+    """The services of one bill in printed order, with its planted errors and valid cases."""
+    first = date(2026, 1, 5) + timedelta(days=rng.randrange(270))
+    days = rng.randrange(6, 10) if long else rng.choice([1, 1, 1, 2])
+    dates = [(first + timedelta(days=offset)).isoformat() for offset in range(days)]
+    builder = _Builder(rng, dates, layout.shows("time"))
+    for error in errors or ():
+        if error != "eob_mismatch":
+            getattr(builder, error)()
+    if errors is not None:
+        # Valid cases that look like errors.
+        if rng.random() < 0.7:
+            builder.valid_repeat()
+        if rng.random() < 0.4:
+            builder.allowed_pair()
+    builder.fill()
+    builder.lines = _ordered(rng, builder.lines, layout)
+    for number, line in enumerate(builder.lines, 1):
+        line["id"] = f"bill-{number}"
+    return builder
+
+
+def _totals(lines: list[Line], shares: list[Share]) -> dict[str, int]:
+    charges = sum(line["chargeCents"] for line in lines)
+    adjustments = charges - sum(allowed for allowed, _, _ in shares)
+    paid = sum(plan_paid for _, plan_paid, _ in shares)
+    return {
+        "chargesCents": charges,
+        "adjustmentsCents": adjustments,
+        "insurancePaidCents": paid,
+        "patientDueCents": charges - adjustments - paid,
+    }
+
+
+def _plant_mismatch(rng: random.Random, totals: dict[str, int]) -> dict[str, Any]:
+    """The bill credits less insurance than the EOB shows, so it asks the patient for more."""
+    extra = rng.randrange(1000, min(totals["insurancePaidCents"], 40000))
+    totals["insurancePaidCents"] -= extra
+    totals["patientDueCents"] += extra
+    return {"check": "eob_mismatch", "lineIds": [], "amountCents": extra}
+
+
+def _answer_key(builder: _Builder) -> dict[str, list[dict[str, Any]]]:
+    findings = [
+        {"check": check, "lineIds": [line["id"] for line in involved]}
+        | ({} if amount is None else {"amountCents": amount})
+        for check, involved, amount in builder.findings
+    ]
+    must_not_flag = [
+        {"check": check, "lineIds": [line["id"] for line in involved], "reason": reason}
+        for check, involved, reason in builder.must_not_flag
+    ]
+    return {"findings": findings, "mustNotFlag": must_not_flag}
+
+
+def _bill_source(
+    rng: random.Random, provider: str, lines: list[Line], totals: dict[str, int], last_day: str
+) -> dict[str, Any]:
+    statement = date.fromisoformat(last_day) + timedelta(days=rng.randrange(10, 45))
+    return {
+        "provider": provider,
+        "accountNumber": f"ACC-{rng.randrange(10**6, 10**7)}",
+        "statementDate": statement.isoformat(),
+        "lines": lines,
+        "totals": totals,
+    }
+
+
+def _eob_source(
+    rng: random.Random, provider: str, lines: list[Line], shares: list[Share]
+) -> dict[str, Any]:
+    return {
+        "plan": f"{rng.choice(PLANS)} (fictional)",
+        "claimNumber": f"CLM-{rng.randrange(10**6, 10**7)}",
+        "provider": provider,
+        "lines": [
+            {
+                "id": f"eob-{number}",
+                "serviceDate": line["serviceDate"],
+                "description": line["description"],
+                "billedCents": line["chargeCents"],
+                "allowedCents": allowed,
+                "planPaidCents": plan_paid,
+                "patientOwesCents": share,
+            }
+            for number, (line, (allowed, plan_paid, share)) in enumerate(
+                zip(lines, shares, strict=True), 1
+            )
+        ],
+        "patientOwesCents": sum(share for _, _, share in shares),
+    }
+
+
+def _identity(patient: Patient, layouts: list[Layout]) -> dict[str, list[str]]:
+    """Every identity string exactly as printed, so that masking can be tested against it."""
+    return {
+        "names": sorted({printed_name(patient, layout) for layout in layouts}),
+        "addressLines": [patient["street"], patient["city"]],
+        "birthDates": sorted({layout.day(patient["birthDate"]) for layout in layouts}),
+        "memberNumbers": [patient["memberNumber"]],
+    }
 
 
 def write_sample(
@@ -217,102 +322,31 @@ def write_sample(
     long: bool,
 ) -> bool:
     """Write one bill, its answer key and identity, and perhaps an EOB. Returns hasEob."""
-    first = date(2026, 1, 5) + timedelta(days=rng.randrange(270))
-    days = rng.randrange(6, 10) if long else rng.choice([1, 1, 1, 2])
-    dates = [(first + timedelta(days=offset)).isoformat() for offset in range(days)]
-    builder = _Builder(rng, dates, bill_layout.shows("time"))
-
+    builder = _plan_lines(rng, bill_layout, errors, long)
+    lines = builder.lines
+    shares = [_insurance(rng, line["chargeCents"]) for line in lines]
+    totals = _totals(lines, shares)
     planted = errors or ()
-    for error in planted:
-        if error != "eob_mismatch":
-            getattr(builder, error)()
-    if errors is not None:
-        # Valid cases that look like errors.
-        if rng.random() < 0.7:
-            builder.valid_repeat()
-        if rng.random() < 0.4:
-            builder.allowed_pair()
-    builder.fill()
-
-    lines = _ordered(rng, builder.lines, bill_layout)
-    shares = []
-    for number, line in enumerate(lines, 1):
-        line["id"] = f"bill-{number}"
-        shares.append(_insurance(rng, line["chargeCents"]))
-    charges = sum(line["chargeCents"] for line in lines)
-    adjustments = charges - sum(allowed for allowed, _, _ in shares)
-    paid = sum(share for _, share, _ in shares)
-    owes = sum(share for _, _, share in shares)
     has_eob = errors is not None and ("eob_mismatch" in planted or rng.random() < EOB_SHARE)
-
-    findings = [
-        {"check": check, "lineIds": [line["id"] for line in involved]}
-        | ({} if amount is None else {"amountCents": amount})
-        for check, involved, amount in builder.findings
-    ]
+    key = _answer_key(builder)
     if "eob_mismatch" in planted:
-        # The bill credits less insurance than the EOB shows, so it asks the patient for more.
-        extra = rng.randrange(1000, min(paid, 40000))
-        paid -= extra
-        findings.append({"check": "eob_mismatch", "lineIds": [], "amountCents": extra})
-    must_not_flag = [
-        {"check": check, "lineIds": [line["id"] for line in involved], "reason": reason}
-        for check, involved, reason in builder.must_not_flag
-    ]
+        key["findings"].append(_plant_mismatch(rng, totals))
 
     directory.mkdir(parents=True)
     patient = _patient(rng)
     provider = f"{rng.choice(PROVIDERS)} (fictional)"
-    statement = date.fromisoformat(dates[-1]) + timedelta(days=rng.randrange(10, 45))
-    bill_source = {
-        "provider": provider,
-        "accountNumber": f"ACC-{rng.randrange(10**6, 10**7)}",
-        "statementDate": statement.isoformat(),
-        "lines": [] if errors is None else lines,
-        "totals": {
-            "chargesCents": charges,
-            "adjustmentsCents": adjustments,
-            "insurancePaidCents": paid,
-            "patientDueCents": charges - adjustments - paid,
-        },
-    }
-    bill = render_bill(bill_source, directory / "bill.pdf", bill_layout, patient)
+    printed = [] if errors is None else lines
+    source = _bill_source(rng, provider, printed, totals, builder.dates[-1])
+    bill = render_bill(source, directory / "bill.pdf", bill_layout, patient)
     write_documents(directory, {"bill": bill})
     layouts = [bill_layout]
     if has_eob:
-        eob_source = {
-            "plan": f"{rng.choice(PLANS)} (fictional)",
-            "claimNumber": f"CLM-{rng.randrange(10**6, 10**7)}",
-            "provider": provider,
-            "lines": [
-                {
-                    "id": f"eob-{number}",
-                    "serviceDate": line["serviceDate"],
-                    "description": line["description"],
-                    "billedCents": line["chargeCents"],
-                    "allowedCents": allowed,
-                    "planPaidCents": plan_paid,
-                    "patientOwesCents": share,
-                }
-                for number, (line, (allowed, plan_paid, share)) in enumerate(
-                    zip(lines, shares, strict=True), 1
-                )
-            ],
-            "patientOwesCents": owes,
-        }
-        eob = render_eob(eob_source, directory / "eob.pdf", eob_layout, patient)
+        source = _eob_source(rng, provider, lines, shares)
+        eob = render_eob(source, directory / "eob.pdf", eob_layout, patient)
         write_documents(directory, {"eob": eob})
         layouts.append(eob_layout)
 
-    # Every identity string exactly as printed, so that masking can be tested against it.
-    identity = {
-        "names": sorted({printed_name(patient, layout) for layout in layouts}),
-        "addressLines": [patient["street"], patient["city"]],
-        "birthDates": sorted({layout.day(patient["birthDate"]) for layout in layouts}),
-        "memberNumbers": [patient["memberNumber"]],
-    }
-    key = {"findings": findings, "mustNotFlag": must_not_flag}
-    for name, value in (("identity", identity), ("expected", key)):
+    for name, value in (("identity", _identity(patient, layouts)), ("expected", key)):
         (directory / f"{name}.json").write_text(json.dumps(value, indent=2) + "\n")
     return has_eob
 
