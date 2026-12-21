@@ -430,3 +430,19 @@ func TestASessionMakesAtMost200ChangesADay(t *testing.T) {
 	a.expect(http.StatusTooManyRequests, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, nil)
 	a.createCase(a.session())
 }
+
+func TestClosingACaseNeedsAnOutcome(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	sentNow, recordedEarlier := a.createCase(token), a.createCase(token)
+	a.exec(`UPDATE app.cases SET status = 'ready'`)
+
+	var refused contract.Error
+	a.expect(http.StatusConflict, "PATCH", sentNow, token, `{"status":"closed","deadline":"2027-01-31"}`, &refused)
+	if refused.Code != "outcome_required" || a.count(`app.cases WHERE status = 'ready' AND deadline IS NULL`) != 2 {
+		t.Fatalf("got %+v", refused)
+	}
+	a.expect(http.StatusOK, "PATCH", sentNow, token, `{"status":"closed","outcome":"not_disputed"}`, nil)
+	a.expect(http.StatusOK, "PATCH", recordedEarlier, token, `{"outcome":"corrected"}`, nil)
+	a.expect(http.StatusOK, "PATCH", recordedEarlier, token, `{"status":"closed"}`, nil)
+}

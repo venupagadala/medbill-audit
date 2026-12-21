@@ -254,6 +254,7 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 			UPDATE app.cases SET status = COALESCE($3::text, status), deadline = COALESCE($4::date, deadline),
 				outcome = COALESCE($5::text, outcome), updated_at = now()
 			WHERE id = $1 AND session_id = $2 AND ($3::text IS NULL OR status = ANY($6))
+				AND ($3::text IS DISTINCT FROM 'closed' OR COALESCE($5::text, outcome) IS NOT NULL)
 			RETURNING *
 		), logged AS (
 			INSERT INTO app.audit_log (session_id, case_id, action) SELECT session_id, id, 'case.updated' FROM updated
@@ -261,7 +262,7 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 		SELECT `+caseColumns+` FROM updated`,
 		caseID, sessionID(r), body.Status, deadline, body.Outcome, from))
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.writeUpdateRefused(w, r, tx, caseID)
+		s.writeUpdateRefused(w, r, tx, caseID, from)
 		return
 	}
 	if err == nil {
@@ -275,18 +276,22 @@ func (s *Server) UpdateCase(w http.ResponseWriter, r *http.Request, caseID contr
 	}
 }
 
-// writeUpdateRefused tells apart a missing case from a status change that is not allowed.
-func (s *Server) writeUpdateRefused(w http.ResponseWriter, r *http.Request, tx pgx.Tx, caseID contract.CaseId) {
-	var exists bool
-	err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT FROM app.cases WHERE id = $1 AND session_id = $2)`,
-		caseID, sessionID(r)).Scan(&exists)
+// writeUpdateRefused says why no row matched: there is no such case, its status
+// cannot change that way, or closing it needs an outcome.
+func (s *Server) writeUpdateRefused(w http.ResponseWriter, r *http.Request, tx pgx.Tx, caseID contract.CaseId, from []string) {
+	var status string
+	err := tx.QueryRow(r.Context(), `SELECT status FROM app.cases WHERE id = $1 AND session_id = $2`,
+		caseID, sessionID(r)).Scan(&status)
 	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeCaseNotFound(w)
 	case err != nil:
 		s.fail(w, "update case", err)
-	case exists:
-		writeError(w, http.StatusConflict, "status_change_not_allowed", "The case cannot move to that status.")
+	case slices.Contains(from, status):
+		// The status may change, so what stopped it is the missing outcome.
+		writeError(w, http.StatusConflict, "outcome_required", "Record an outcome to close the case.")
 	default:
-		writeCaseNotFound(w)
+		writeError(w, http.StatusConflict, "status_change_not_allowed", "The case cannot move to that status.")
 	}
 }
 
