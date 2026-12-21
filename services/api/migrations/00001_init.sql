@@ -19,7 +19,7 @@ CREATE TABLE app.cases (
         ('queued', 'extracting', 'needs_review', 'checking', 'not_itemized', 'ready', 'disputing', 'failed', 'closed')),
     failure_reason  text,
     deadline        date,
-    outcome         text CHECK (outcome IN ('corrected', 'partly_corrected', 'not_corrected', 'withdrawn')),
+    outcome         text CHECK (outcome IN ('corrected', 'partly_corrected', 'not_corrected', 'withdrawn', 'not_disputed')),
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -60,7 +60,9 @@ CREATE TABLE app.letters (
     case_id       uuid PRIMARY KEY REFERENCES app.cases ON DELETE CASCADE,
     body          text NOT NULL,
     content_hash  text NOT NULL,
-    updated_at    timestamptz NOT NULL DEFAULT now()
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    -- Without this, the body could change while the hash still matched an approval.
+    CONSTRAINT letters_hash_matches_body CHECK (content_hash = encode(sha256(convert_to(body, 'UTF8')), 'hex'))
 );
 
 -- A letter is approved only while its content_hash matches this row.
@@ -86,15 +88,17 @@ CREATE TABLE app.jobs (
 CREATE INDEX jobs_unfinished ON app.jobs (created_at) WHERE status IN ('queued', 'running');
 CREATE INDEX jobs_by_case ON app.jobs (case_id);
 
--- job_id is set on answers, so retrying a job cannot add a second answer.
+-- job_id is set on answers only, so retrying a job cannot add a second answer.
+-- role defaults to assistant because the AI service has no permission to set it.
 CREATE TABLE app.messages (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     case_id     uuid NOT NULL REFERENCES app.cases ON DELETE CASCADE,
     job_id      uuid UNIQUE REFERENCES app.jobs ON DELETE CASCADE,
-    role        text NOT NULL CHECK (role IN ('user', 'assistant')),
+    role        text NOT NULL DEFAULT 'assistant' CHECK (role IN ('user', 'assistant')),
     body        text NOT NULL,
     evidence    jsonb NOT NULL DEFAULT '[]',
-    created_at  timestamptz NOT NULL DEFAULT now()
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    CHECK ((role = 'assistant') = (job_id IS NOT NULL))
 );
 CREATE INDEX messages_by_case ON app.messages (case_id, created_at);
 
@@ -132,7 +136,9 @@ GRANT SELECT ON app.cases, app.documents, app.jobs TO medbill_ai;
 GRANT UPDATE (status, failure_reason, updated_at) ON app.cases TO medbill_ai;
 GRANT UPDATE (status, attempts, lease_expires_at, last_error, updated_at) ON app.jobs TO medbill_ai;
 GRANT SELECT, INSERT, UPDATE ON app.extractions, app.audits, app.letters TO medbill_ai;
-GRANT SELECT, INSERT ON app.messages, app.case_events TO medbill_ai;
+GRANT SELECT ON app.messages TO medbill_ai;
+GRANT INSERT (case_id, job_id, body, evidence) ON app.messages TO medbill_ai;
+GRANT SELECT, INSERT ON app.case_events TO medbill_ai;
 
 -- +goose Down
 DROP SCHEMA app CASCADE;

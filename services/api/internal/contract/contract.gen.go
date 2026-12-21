@@ -41,6 +41,7 @@ func (e CaseEventType) Valid() bool {
 const (
 	Corrected       CaseOutcome = "corrected"
 	NotCorrected    CaseOutcome = "not_corrected"
+	NotDisputed     CaseOutcome = "not_disputed"
 	PartlyCorrected CaseOutcome = "partly_corrected"
 	Withdrawn       CaseOutcome = "withdrawn"
 )
@@ -51,6 +52,8 @@ func (e CaseOutcome) Valid() bool {
 	case Corrected:
 		return true
 	case NotCorrected:
+		return true
+	case NotDisputed:
 		return true
 	case PartlyCorrected:
 		return true
@@ -242,40 +245,40 @@ type AuditResult struct {
 	Findings []Finding  `json:"findings"`
 }
 
-// Bill defines model for Bill.
+// Bill A value that could not be read with certainty is left out and listed in unclearFields. It is never guessed. The same applies to BillLine, BillTotals, Eob and EobLine.
 type Bill struct {
-	AccountNumber string `json:"accountNumber"`
+	AccountNumber *string `json:"accountNumber,omitempty"`
 
 	// Lines Empty when the bill is not itemized
-	Lines         []BillLine         `json:"lines"`
-	Provider      string             `json:"provider"`
-	StatementDate openapi_types.Date `json:"statementDate"`
-	Totals        BillTotals         `json:"totals"`
+	Lines         []BillLine          `json:"lines"`
+	Provider      *string             `json:"provider,omitempty"`
+	StatementDate *openapi_types.Date `json:"statementDate,omitempty"`
+	Totals        BillTotals          `json:"totals"`
 }
 
 // BillLine defines model for BillLine.
 type BillLine struct {
 	// ChargeCents Total for the line
-	ChargeCents int64    `json:"chargeCents"`
+	ChargeCents *int64   `json:"chargeCents,omitempty"`
 	Code        *string  `json:"code,omitempty"`
-	Description string   `json:"description"`
+	Description *string  `json:"description,omitempty"`
 	Evidence    Evidence `json:"evidence"`
 
 	// Id Unique within the case
-	Id          string             `json:"id"`
-	Modifiers   *[]string          `json:"modifiers,omitempty"`
-	ServiceDate openapi_types.Date `json:"serviceDate"`
-	ServiceTime *string            `json:"serviceTime,omitempty"`
-	Units       int                `json:"units"`
+	Id          string              `json:"id"`
+	Modifiers   *[]string           `json:"modifiers,omitempty"`
+	ServiceDate *openapi_types.Date `json:"serviceDate,omitempty"`
+	ServiceTime *string             `json:"serviceTime,omitempty"`
+	Units       *int                `json:"units,omitempty"`
 }
 
 // BillTotals defines model for BillTotals.
 type BillTotals struct {
 	// AdjustmentsCents Amount taken off the charges
 	AdjustmentsCents   *int64    `json:"adjustmentsCents,omitempty"`
-	ChargesCents       int64     `json:"chargesCents"`
+	ChargesCents       *int64    `json:"chargesCents,omitempty"`
 	InsurancePaidCents *int64    `json:"insurancePaidCents,omitempty"`
-	PatientDueCents    int64     `json:"patientDueCents"`
+	PatientDueCents    *int64    `json:"patientDueCents,omitempty"`
 	PatientDueEvidence *Evidence `json:"patientDueEvidence,omitempty"`
 }
 
@@ -301,7 +304,9 @@ type Case struct {
 
 // CaseDetail defines model for CaseDetail.
 type CaseDetail struct {
-	Audit         *AuditResult    `json:"audit,omitempty"`
+	Audit *AuditResult `json:"audit,omitempty"`
+
+	// Bill A value that could not be read with certainty is left out and listed in unclearFields. It is never guessed. The same applies to BillLine, BillTotals, Eob and EobLine.
 	Bill          *Bill           `json:"bill,omitempty"`
 	Case          Case            `json:"case"`
 	Documents     []DocumentFile  `json:"documents"`
@@ -362,31 +367,31 @@ type DocumentKind string
 
 // Eob defines model for Eob.
 type Eob struct {
-	ClaimNumber         string    `json:"claimNumber"`
+	ClaimNumber         *string   `json:"claimNumber,omitempty"`
 	Lines               []EobLine `json:"lines"`
-	PatientOwesCents    int64     `json:"patientOwesCents"`
+	PatientOwesCents    *int64    `json:"patientOwesCents,omitempty"`
 	PatientOwesEvidence *Evidence `json:"patientOwesEvidence,omitempty"`
-	Plan                string    `json:"plan"`
-	Provider            string    `json:"provider"`
+	Plan                *string   `json:"plan,omitempty"`
+	Provider            *string   `json:"provider,omitempty"`
 }
 
 // EobLine defines model for EobLine.
 type EobLine struct {
-	AllowedCents int64    `json:"allowedCents"`
-	BilledCents  int64    `json:"billedCents"`
-	Description  string   `json:"description"`
+	AllowedCents *int64   `json:"allowedCents,omitempty"`
+	BilledCents  *int64   `json:"billedCents,omitempty"`
+	Description  *string  `json:"description,omitempty"`
 	Evidence     Evidence `json:"evidence"`
 
 	// Id Unique within the case
-	Id               string             `json:"id"`
-	PatientOwesCents int64              `json:"patientOwesCents"`
-	PlanPaidCents    int64              `json:"planPaidCents"`
-	ServiceDate      openapi_types.Date `json:"serviceDate"`
+	Id               string              `json:"id"`
+	PatientOwesCents *int64              `json:"patientOwesCents,omitempty"`
+	PlanPaidCents    *int64              `json:"planPaidCents,omitempty"`
+	ServiceDate      *openapi_types.Date `json:"serviceDate,omitempty"`
 }
 
 // Error defines model for Error.
 type Error struct {
-	// Code Stable identifier, such as case_not_found
+	// Code Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed; 404 case_not_found, document_not_found, letter_not_found, sample_not_found, upload_disabled; 409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large; 429 too_many_requests; 500 internal.
 	Code string `json:"code"`
 
 	// Message Safe to show to the user

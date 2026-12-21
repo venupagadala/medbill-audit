@@ -1,4 +1,4 @@
-.PHONY: setup generate check-generated db-up db-down migrate verify verify-api verify-python verify-web dev-api dev-ai dev-web
+.PHONY: setup generate check-generated db-up db-down db-reset migrate verify verify-api verify-python verify-web dev-api dev-ai dev-web
 
 DB_PORT ?= 54329
 export DATABASE_URL ?= postgres://postgres:postgres@localhost:$(DB_PORT)/medbill?sslmode=disable
@@ -29,6 +29,11 @@ db-up:
 db-down:
 	docker compose down
 
+# Deletes this checkout's local database. Needed after editing an unmerged migration.
+db-reset:
+	docker compose down --volumes
+	$(MAKE) migrate
+
 migrate: db-up
 	$(GOOSE) up
 
@@ -37,7 +42,7 @@ verify: check-generated migrate
 	$(MAKE) -j3 verify-api verify-python verify-web
 
 verify-api:
-	cd services/api && test -z "$$(gofmt -l cmd internal)" && go vet ./... && go test -race ./...
+	cd services/api && test -z "$$(gofmt -l cmd internal migrations)" && go vet ./... && go test -count=1 -race ./...
 
 verify-python:
 	uv run ruff check . && uv run ruff format --check .

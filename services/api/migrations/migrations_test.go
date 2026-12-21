@@ -10,20 +10,29 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const insufficientPrivilege = "42501"
+const (
+	insufficientPrivilege = "42501"
+	checkViolation        = "23514"
+)
 
-// The AI service must never be able to approve a letter or change the audit log.
-func TestAIRolePermissions(t *testing.T) {
+func connect(t *testing.T) *pgx.Conn {
+	t.Helper()
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
-		t.Skip("DATABASE_URL is not set; run make verify")
+		t.Fatal("DATABASE_URL is not set; run make verify-api")
 	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, url)
+	conn, err := pgx.Connect(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close(ctx) })
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// The AI service must never be able to approve a letter or change the audit log.
+func TestAIRolePermissions(t *testing.T) {
+	ctx := context.Background()
+	conn := connect(t)
 
 	tests := []struct {
 		name    string
@@ -36,6 +45,7 @@ func TestAIRolePermissions(t *testing.T) {
 		{"read sessions", `SELECT * FROM app.sessions`, false},
 		{"approve a letter", `INSERT INTO app.approvals (case_id, content_hash) VALUES (gen_random_uuid(), 'x')`, false},
 		{"write the audit log", `INSERT INTO app.audit_log (action) VALUES ('x')`, false},
+		{"write a message as the user", `INSERT INTO app.messages (case_id, role, body) VALUES (gen_random_uuid(), 'user', 'x')`, false},
 		{"delete a case", `DELETE FROM app.cases WHERE false`, false},
 	}
 	for _, tt := range tests {
@@ -57,5 +67,32 @@ func TestAIRolePermissions(t *testing.T) {
 				t.Fatalf("want permission denied, got %v", err)
 			}
 		})
+	}
+}
+
+// An approval stores the hash of the text the user saw, so the stored hash must always describe the stored text.
+func TestLetterTextCannotChangeWithoutItsHash(t *testing.T) {
+	ctx := context.Background()
+	tx, err := connect(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(ctx, `
+		WITH s AS (INSERT INTO app.sessions (token_hash, expires_at) VALUES ('test', now()) RETURNING id),
+		     c AS (INSERT INTO app.cases (session_id, title) SELECT id, 'test' FROM s RETURNING id)
+		INSERT INTO app.letters (case_id, body, content_hash)
+		SELECT id, 'Olá', encode(sha256(convert_to('Olá', 'UTF8')), 'hex') FROM c`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL ROLE medbill_ai`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.letters SET body = 'changed'`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != checkViolation {
+		t.Fatalf("want a check violation, got %v", err)
 	}
 }

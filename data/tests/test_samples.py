@@ -16,8 +16,15 @@ def load_bill(sample: Path) -> Bill:
     return Bill.model_validate_json((sample / "bill.json").read_text())
 
 
-def load_eob(sample: Path) -> Eob:
-    return Eob.model_validate_json((sample / "eob.json").read_text())
+def load_eob(sample: Path) -> Eob | None:
+    path = sample / "eob.json"
+    return Eob.model_validate_json(path.read_text()) if path.exists() else None
+
+
+def known[T](value: T | None) -> T:
+    """Sample documents are complete, so every optional contract field is present."""
+    assert value is not None
+    return value
 
 
 def text_at(pdf: Path, evidence: Evidence) -> str:
@@ -46,29 +53,34 @@ class TestSample:
     def test_bill_adds_up(self, sample: Path) -> None:
         bill = load_bill(sample)
         totals = bill.totals
-        assert sum(line.chargeCents for line in bill.lines) == totals.chargesCents
+        charges = known(totals.chargesCents)
+        assert sum(known(line.chargeCents) for line in bill.lines) == charges
         credits = (totals.adjustmentsCents or 0) + (totals.insurancePaidCents or 0)
-        assert totals.chargesCents - credits == totals.patientDueCents
+        assert charges - credits == totals.patientDueCents
 
     def test_eob_adds_up(self, sample: Path) -> None:
-        eob = load_eob(sample)
-        for line in eob.lines:
-            assert line.allowedCents - line.planPaidCents == line.patientOwesCents
-        assert sum(line.patientOwesCents for line in eob.lines) == eob.patientOwesCents
+        if eob := load_eob(sample):
+            for line in eob.lines:
+                owes = known(line.allowedCents) - known(line.planPaidCents)
+                assert owes == line.patientOwesCents
+            assert sum(known(line.patientOwesCents) for line in eob.lines) == eob.patientOwesCents
 
-    def test_evidence_points_at_the_value(self, sample: Path) -> None:
-        bill, eob = load_bill(sample), load_eob(sample)
+    def test_bill_evidence_points_at_the_value(self, sample: Path) -> None:
+        bill = load_bill(sample)
         for line in bill.lines:
             text = text_at(sample / "bill.pdf", line.evidence)
-            assert line.description in text and money(line.chargeCents) in text
-        for item in eob.lines:
-            text = text_at(sample / "eob.pdf", item.evidence)
-            assert item.description in text and money(item.patientOwesCents) in text
-        assert bill.totals.patientDueEvidence and eob.patientOwesEvidence
-        due = text_at(sample / "bill.pdf", bill.totals.patientDueEvidence)
-        owes = text_at(sample / "eob.pdf", eob.patientOwesEvidence)
-        assert money(bill.totals.patientDueCents) in due
-        assert money(eob.patientOwesCents) in owes
+            assert known(line.description) in text and money(known(line.chargeCents)) in text
+        due = text_at(sample / "bill.pdf", known(bill.totals.patientDueEvidence))
+        assert money(known(bill.totals.patientDueCents)) in due
+
+    def test_eob_evidence_points_at_the_value(self, sample: Path) -> None:
+        if eob := load_eob(sample):
+            for line in eob.lines:
+                text = text_at(sample / "eob.pdf", line.evidence)
+                assert known(line.description) in text
+                assert money(known(line.patientOwesCents)) in text
+            owes = text_at(sample / "eob.pdf", known(eob.patientOwesEvidence))
+            assert money(known(eob.patientOwesCents)) in owes
 
     def test_only_fictional_codes(self, sample: Path) -> None:
         codes = {entry["code"] for entry in CODES["codes"]}
@@ -80,7 +92,8 @@ class TestSample:
     def test_answer_key_uses_real_lines(self, sample: Path) -> None:
         expected = json.loads((sample / "expected.json").read_text())
         ids = {line.id for line in load_bill(sample).lines}
-        ids |= {line.id for line in load_eob(sample).lines}
+        if eob := load_eob(sample):
+            ids |= {line.id for line in eob.lines}
         for entry in expected["findings"] + expected["mustNotFlag"]:
             assert set(entry["lineIds"]) <= ids
 

@@ -38,6 +38,8 @@ flowchart TD
 
 - **Checks never use an unconfirmed value.** If a field is unclear, dependent checks wait for the user or report that they could not run.
 - **"No findings" is not "no errors".** The result lists which checks ran, which could not, and why.
+- **Unreadable values are left out, not guessed.** The field is missing from the bill and listed as unclear.
+- **A failed question or letter draft does not fail the case.** The user sees an error event and can try again.
 - **Each step can be retried** without creating duplicate findings or letters.
 - **Approval applies to exact text.** Editing an approved letter removes the approval.
 - **Letters use findings, not free invention.** Amounts, dates and codes are filled in from stored data; the model writes only the wording around them.

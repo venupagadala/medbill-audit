@@ -20,7 +20,12 @@ class Health(BaseModel):
 
 
 class Error(BaseModel):
-    code: Annotated[str, Field(description='Stable identifier, such as case_not_found')]
+    code: Annotated[
+        str,
+        Field(
+            description='Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed; 404 case_not_found, document_not_found, letter_not_found, sample_not_found, upload_disabled; 409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large; 429 too_many_requests; 500 internal.\n'
+        ),
+    ]
     message: Annotated[str, Field(description='Safe to show to the user')]
 
 
@@ -56,6 +61,7 @@ class CaseOutcome(StrEnum):
     partly_corrected = 'partly_corrected'
     not_corrected = 'not_corrected'
     withdrawn = 'withdrawn'
+    not_disputed = 'not_disputed'
 
 
 class Case(BaseModel):
@@ -183,15 +189,15 @@ class BillLine(BaseModel):
         extra='forbid',
     )
     id: Annotated[str, Field(description='Unique within the case')]
-    serviceDate: date
+    serviceDate: date | None = None
     serviceTime: Annotated[
         str | None, Field(pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
     ] = None
     code: str | None = None
     modifiers: list[str] | None = None
-    description: str
-    units: Annotated[int, Field(ge=1)]
-    chargeCents: Annotated[int, Field(description='Total for the line')]
+    description: str | None = None
+    units: Annotated[int | None, Field(ge=1)] = None
+    chargeCents: Annotated[int | None, Field(description='Total for the line')] = None
     evidence: Evidence
 
 
@@ -199,12 +205,12 @@ class BillTotals(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    chargesCents: int
+    chargesCents: int | None = None
     adjustmentsCents: Annotated[
         int | None, Field(description='Amount taken off the charges')
     ] = None
     insurancePaidCents: int | None = None
-    patientDueCents: int
+    patientDueCents: int | None = None
     patientDueEvidence: Evidence | None = None
 
 
@@ -213,12 +219,12 @@ class EobLine(BaseModel):
         extra='forbid',
     )
     id: Annotated[str, Field(description='Unique within the case')]
-    serviceDate: date
-    description: str
-    billedCents: int
-    allowedCents: int
-    planPaidCents: int
-    patientOwesCents: int
+    serviceDate: date | None = None
+    description: str | None = None
+    billedCents: int | None = None
+    allowedCents: int | None = None
+    planPaidCents: int | None = None
+    patientOwesCents: int | None = None
     evidence: Evidence
 
 
@@ -262,9 +268,9 @@ class Bill(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    provider: str
-    accountNumber: str
-    statementDate: date
+    provider: str | None = None
+    accountNumber: str | None = None
+    statementDate: date | None = None
     lines: Annotated[
         list[BillLine], Field(description='Empty when the bill is not itemized')
     ]
@@ -275,11 +281,11 @@ class Eob(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    plan: str
-    claimNumber: str
-    provider: str
+    plan: str | None = None
+    claimNumber: str | None = None
+    provider: str | None = None
     lines: list[EobLine]
-    patientOwesCents: int
+    patientOwesCents: int | None = None
     patientOwesEvidence: Evidence | None = None
 
 

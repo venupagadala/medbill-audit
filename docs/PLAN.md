@@ -23,10 +23,10 @@ Contract, database schema, fictional codes, first sample, CI and agent rules.
 
 | Chunk | Delivers | Needs |
 |---|---|---|
-| 2A Worker | Python claims jobs, saves results and events; Go wakes it | 1B, 1C |
+| 2A Worker | Python claims jobs, saves results and events; Go wakes it; failed cases can be retried; sample results are computed in advance | 1B, 1C |
 | 2B Bill viewer | Choose a sample, watch progress, see findings highlighted on the page | 1B |
 | 2C Remaining checks | EOB mismatch, high price, code conflict | 1C |
-| 2D Deployment | Vercel, Render and Supabase, with secrets and limited roles | 2A, 2B, accounts |
+| 2D Deployment | Vercel, Render and Supabase, with secrets, limited roles for both services, enforced encryption and a limit on new sessions | 2A, 2B, accounts |
 
 **Done when:** a visitor opens the public link and sees findings on a sample bill.
 
@@ -37,6 +37,7 @@ Contract, database schema, fictional codes, first sample, CI and agent rules.
 | 3A Agent and chat | Our own tool loop, limits, answers checked against evidence | 2A |
 | 3B Letters and approval | Draft, edit, approve the exact text, download | 2A |
 | 3C Review and tracking | Confirm unclear fields; record deadline and outcome | 2B |
+| 3D Local uploads | Upload synthetic files in local development; refused everywhere else | 2A, 2B |
 
 **Done when:** a visitor can go from a sample bill to an approved letter.
 

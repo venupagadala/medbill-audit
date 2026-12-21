@@ -70,6 +70,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a case from synthetic files
+         * @description Works only in local development. Everywhere else it always returns 404 upload_disabled.
+         */
+        post: operations["uploadCase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cases/{caseId}": {
         parameters: {
             query?: never;
@@ -87,6 +107,25 @@ export interface paths {
         head?: never;
         /** Record that a dispute was sent, its deadline or its outcome */
         patch: operations["updateCase"];
+        trace?: never;
+    };
+    "/v1/cases/{caseId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                caseId: components["parameters"]["CaseId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Process a failed case again */
+        post: operations["retryCase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/cases/{caseId}/documents/{kind}": {
@@ -210,7 +249,7 @@ export interface components {
             status: "ok";
         };
         Error: {
-            /** @description Stable identifier, such as case_not_found */
+            /** @description Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed; 404 case_not_found, document_not_found, letter_not_found, sample_not_found, upload_disabled; 409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large; 429 too_many_requests; 500 internal. */
             code: string;
             /** @description Safe to show to the user */
             message: string;
@@ -229,7 +268,7 @@ export interface components {
         /** @enum {string} */
         CaseStatus: "queued" | "extracting" | "needs_review" | "checking" | "not_itemized" | "ready" | "disputing" | "failed" | "closed";
         /** @enum {string} */
-        CaseOutcome: "corrected" | "partly_corrected" | "not_corrected" | "withdrawn";
+        CaseOutcome: "corrected" | "partly_corrected" | "not_corrected" | "withdrawn" | "not_disputed";
         Case: {
             /** Format: uuid */
             id: string;
@@ -315,11 +354,12 @@ export interface components {
             x1: number;
             y1: number;
         };
+        /** @description A value that could not be read with certainty is left out and listed in unclearFields. It is never guessed. The same applies to BillLine, BillTotals, Eob and EobLine. */
         Bill: {
-            provider: string;
-            accountNumber: string;
+            provider?: string;
+            accountNumber?: string;
             /** Format: date */
-            statementDate: string;
+            statementDate?: string;
             /** @description Empty when the bill is not itemized */
             lines: components["schemas"]["BillLine"][];
             totals: components["schemas"]["BillTotals"];
@@ -328,22 +368,22 @@ export interface components {
             /** @description Unique within the case */
             id: string;
             /** Format: date */
-            serviceDate: string;
+            serviceDate?: string;
             serviceTime?: string;
             code?: string;
             modifiers?: string[];
-            description: string;
-            units: number;
+            description?: string;
+            units?: number;
             /**
              * Format: int64
              * @description Total for the line
              */
-            chargeCents: number;
+            chargeCents?: number;
             evidence: components["schemas"]["Evidence"];
         };
         BillTotals: {
             /** Format: int64 */
-            chargesCents: number;
+            chargesCents?: number;
             /**
              * Format: int64
              * @description Amount taken off the charges
@@ -352,32 +392,32 @@ export interface components {
             /** Format: int64 */
             insurancePaidCents?: number;
             /** Format: int64 */
-            patientDueCents: number;
+            patientDueCents?: number;
             patientDueEvidence?: components["schemas"]["Evidence"];
         };
         Eob: {
-            plan: string;
-            claimNumber: string;
-            provider: string;
+            plan?: string;
+            claimNumber?: string;
+            provider?: string;
             lines: components["schemas"]["EobLine"][];
             /** Format: int64 */
-            patientOwesCents: number;
+            patientOwesCents?: number;
             patientOwesEvidence?: components["schemas"]["Evidence"];
         };
         EobLine: {
             /** @description Unique within the case */
             id: string;
             /** Format: date */
-            serviceDate: string;
-            description: string;
+            serviceDate?: string;
+            description?: string;
             /** Format: int64 */
-            billedCents: number;
+            billedCents?: number;
             /** Format: int64 */
-            allowedCents: number;
+            allowedCents?: number;
             /** Format: int64 */
-            planPaidCents: number;
+            planPaidCents?: number;
             /** Format: int64 */
-            patientOwesCents: number;
+            patientOwesCents?: number;
             evidence: components["schemas"]["Evidence"];
         };
         /** @enum {string} */
@@ -549,6 +589,36 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    uploadCase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    bill: string;
+                    /** Format: binary */
+                    eob?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Case created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Case"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getCase: {
         parameters: {
             query?: never;
@@ -610,6 +680,29 @@ export interface operations {
         responses: {
             /** @description Updated case */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Case"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    retryCase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                caseId: components["parameters"]["CaseId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The case is queued */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

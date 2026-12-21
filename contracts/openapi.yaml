@@ -89,6 +89,28 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Case" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/uploads:
+    post:
+      operationId: uploadCase
+      summary: Create a case from synthetic files
+      description: Works only in local development. Everywhere else it always returns 404 upload_disabled.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [bill]
+              properties:
+                bill: { type: string, format: binary }
+                eob: { type: string, format: binary }
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Case" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/cases/{caseId}:
     parameters:
       - $ref: "#/components/parameters/CaseId"
@@ -120,6 +142,19 @@ paths:
       operationId: deleteCase
       responses:
         "204": { description: Case and its data deleted }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/cases/{caseId}/retry:
+    parameters:
+      - $ref: "#/components/parameters/CaseId"
+    post:
+      operationId: retryCase
+      summary: Process a failed case again
+      responses:
+        "202":
+          description: The case is queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Case" }
         default: { $ref: "#/components/responses/Error" }
   /v1/cases/{caseId}/documents/{kind}:
     parameters:
@@ -321,7 +356,13 @@ components:
       type: object
       required: [code, message]
       properties:
-        code: { type: string, description: "Stable identifier, such as case_not_found" }
+        code:
+          type: string
+          description: >
+            Stable identifier. 400 invalid_request; 401 unauthorized; 403 origin_not_allowed;
+            404 case_not_found, document_not_found, letter_not_found, sample_not_found, upload_disabled;
+            409 case_limit_reached, status_change_not_allowed, letter_changed; 413 request_too_large;
+            429 too_many_requests; 500 internal.
         message: { type: string, description: Safe to show to the user }
     Session:
       type: object
@@ -343,7 +384,7 @@ components:
       enum: [queued, extracting, needs_review, checking, not_itemized, ready, disputing, failed, closed]
     CaseOutcome:
       type: string
-      enum: [corrected, partly_corrected, not_corrected, withdrawn]
+      enum: [corrected, partly_corrected, not_corrected, withdrawn, not_disputed]
     Case:
       type: object
       required: [id, title, status, createdAt, updatedAt]
@@ -448,8 +489,11 @@ components:
         y1: { type: number }
     Bill:
       type: object
+      description: >
+        A value that could not be read with certainty is left out and listed in unclearFields. It is never
+        guessed. The same applies to BillLine, BillTotals, Eob and EobLine.
       additionalProperties: false
-      required: [provider, accountNumber, statementDate, lines, totals]
+      required: [lines, totals]
       properties:
         provider: { type: string }
         accountNumber: { type: string }
@@ -462,7 +506,7 @@ components:
     BillLine:
       type: object
       additionalProperties: false
-      required: [id, serviceDate, description, units, chargeCents, evidence]
+      required: [id, evidence]
       properties:
         id: { type: string, description: Unique within the case }
         serviceDate: { type: string, format: date }
@@ -478,7 +522,6 @@ components:
     BillTotals:
       type: object
       additionalProperties: false
-      required: [chargesCents, patientDueCents]
       properties:
         chargesCents: { type: integer, format: int64 }
         adjustmentsCents: { type: integer, format: int64, description: Amount taken off the charges }
@@ -488,7 +531,7 @@ components:
     Eob:
       type: object
       additionalProperties: false
-      required: [plan, claimNumber, provider, lines, patientOwesCents]
+      required: [lines]
       properties:
         plan: { type: string }
         claimNumber: { type: string }
@@ -501,7 +544,7 @@ components:
     EobLine:
       type: object
       additionalProperties: false
-      required: [id, serviceDate, description, billedCents, allowedCents, planPaidCents, patientOwesCents, evidence]
+      required: [id, evidence]
       properties:
         id: { type: string, description: Unique within the case }
         serviceDate: { type: string, format: date }
