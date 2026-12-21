@@ -46,18 +46,26 @@ func (s *Server) sweep(w http.ResponseWriter, r *http.Request) {
 // attempts counts how often the worker has claimed a job.
 func (s *Server) cleanUp(ctx context.Context) (result sweepResult, waiting bool, err error) {
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		// A case only fails from the states that are still being processed.
+		// Only reading and checking a bill fail the case, and only while it is being
+		// processed. A question or letter draft leaves it alone and says so in an event.
 		err := tx.QueryRow(ctx, `WITH failed AS (
 				UPDATE app.jobs SET status = 'failed', lease_expires_at = NULL,
 					last_error = 'attempts exhausted', updated_at = now()
 				WHERE attempts >= $1 AND (status = 'queued' OR (status = 'running' AND lease_expires_at < now()))
-				RETURNING case_id
+				RETURNING case_id, kind
 			), stopped AS (
 				UPDATE app.cases SET status = 'failed', failure_reason = $2, updated_at = now()
-				WHERE id IN (SELECT case_id FROM failed) AND status IN ('queued', 'extracting', 'checking')
+				WHERE id IN (SELECT case_id FROM failed WHERE kind IN ('extract', 'check'))
+					AND status IN ('queued', 'extracting', 'checking')
 				RETURNING id, session_id
 			), logged AS (
 				INSERT INTO app.audit_log (session_id, case_id, action) SELECT session_id, id, 'case.failed' FROM stopped
+			), told AS (
+				INSERT INTO app.case_events (case_id, type, message)
+				SELECT case_id, 'error', CASE kind
+					WHEN 'answer' THEN 'Your question could not be answered. Please ask it again.'
+					ELSE 'The letter could not be drafted. Please try again.' END
+				FROM failed WHERE kind IN ('answer', 'draft_letter')
 			)
 			SELECT count(*) FROM failed`, maxJobAttempts, failureReason).Scan(&result.Failed)
 		if err != nil {

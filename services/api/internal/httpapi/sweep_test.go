@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+
+	"github.com/venupagadala/medbill-audit/services/api/internal/contract"
 )
 
 func (a *testAPI) sweep() (result sweepResult) {
@@ -56,7 +58,7 @@ func TestSweepRequeuesExpiredLeasesAndFailsAfterThreeAttempts(t *testing.T) {
 	live := a.job(token, "extracting", "running", 3, 60)
 	exhausted := a.job(token, "checking", "running", 3, -1)
 	gaveBack := a.job(token, "extracting", "queued", 3, nil)
-	answering := a.job(token, "ready", "running", 3, -1)
+	finished := a.job(token, "ready", "running", 3, -1)
 
 	if got := a.sweep(); got != (sweepResult{Requeued: 1, Failed: 3}) {
 		t.Fatalf("got %+v", got)
@@ -69,7 +71,7 @@ func TestSweepRequeuesExpiredLeasesAndFailsAfterThreeAttempts(t *testing.T) {
 		"live lease":                   {live, [2]string{"extracting", "running"}},
 		"third attempt expired":        {exhausted, [2]string{"failed", "failed"}},
 		"third attempt handed back":    {gaveBack, [2]string{"failed", "failed"}},
-		"a finished case stays usable": {answering, [2]string{"ready", "failed"}},
+		"a finished case stays usable": {finished, [2]string{"ready", "failed"}},
 	} {
 		if got := a.states(want.id); got != want.states {
 			t.Errorf("%s: got %v, want %v", name, got, want.states)
@@ -137,5 +139,24 @@ func TestTwoSweepsAtOnceHandleEachJobOnce(t *testing.T) {
 	}
 	if total.Requeued != 10 || total.Failed != 10 || a.count(`app.audit_log WHERE action = 'case.failed'`) != 10 {
 		t.Fatalf("got %+v", total)
+	}
+}
+
+func TestAFailedQuestionOrDraftLeavesTheCaseAndAddsAnEvent(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	for _, kind := range []string{"answer", "draft_letter"} {
+		caseID := a.job(token, "checking", "running", 3, -1)
+		a.exec(`UPDATE app.jobs SET kind = $2 WHERE case_id = $1`, caseID, kind)
+		a.sweep()
+
+		if got := a.states(caseID); got != [2]string{"checking", "failed"} {
+			t.Errorf("%s: got %v", kind, got)
+		}
+		var list struct{ Events []contract.CaseEvent }
+		a.expect(http.StatusOK, "GET", "/v1/cases/"+caseID+"/events", token, "", &list)
+		if len(list.Events) != 1 || list.Events[0].Type != "error" || list.Events[0].Message == "" {
+			t.Errorf("%s: got events %+v", kind, list.Events)
+		}
 	}
 }
