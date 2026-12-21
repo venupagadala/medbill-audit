@@ -1,0 +1,324 @@
+import json
+import os
+import random
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pdfplumber
+import pytest
+from medbill_contracts.models import Bill, Eob, Evidence
+from medbill_data.generate import CODES, ERRORS, RULES, generate, write_sample
+from medbill_data.layouts import BILL_CLASSIC, BILL_LAYOUTS, EOB_LAYOUTS, SPLITS, Column, Layout
+from medbill_data.render import Page
+
+REPO = Path(__file__).parents[2]
+LAYOUTS = {layout.name: layout for layout in (*BILL_LAYOUTS, *EOB_LAYOUTS)}
+# Any threshold from 2.5 to 4 times the reference price must give the answer key.
+HIGH_PRICE_FACTOR = 3
+
+
+class Generated(NamedTuple):
+    path: Path
+    split: str
+    bill_layout: Layout
+    eob_layout: Layout | None
+    bill: Bill
+    eob: Eob | None
+    expected: dict[str, Any]
+    identity: dict[str, list[str]]
+
+
+def load(path: Path, split: str, bill_layout: str, eob_layout: str | None) -> Generated:
+    eob = path / "eob.json"
+    return Generated(
+        path,
+        split,
+        LAYOUTS[bill_layout],
+        LAYOUTS[eob_layout] if eob_layout else None,
+        Bill.model_validate_json((path / "bill.json").read_text()),
+        Eob.model_validate_json(eob.read_text()) if eob.exists() else None,
+        json.loads((path / "expected.json").read_text()),
+        json.loads((path / "identity.json").read_text()),
+    )
+
+
+@pytest.fixture(scope="module")
+def samples(tmp_path_factory: pytest.TempPathFactory) -> list[Generated]:
+    out = tmp_path_factory.mktemp("sets")
+    loaded = []
+    for split in SPLITS:
+        generate(out, split, count=16, seed=7)
+        manifest = json.loads((out / split / "manifest.json").read_text())
+        for entry in manifest["samples"]:
+            path = out / split / entry["id"]
+            loaded.append(load(path, split, entry["billLayout"], entry["eobLayout"]))
+    return loaded
+
+
+def run_cli(out: Path, seed: int, hash_seed: str = "0") -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-m", "medbill_data.generate", "--count", "9", "--split", "test"]
+    return subprocess.run(  # noqa: S603
+        [*command, "--seed", str(seed), "--out", str(out)],
+        env={**os.environ, "PYTHONHASHSEED": hash_seed},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def files(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_command_gives_identical_files_for_the_same_seed(tmp_path: Path) -> None:
+    for name, seed, hash_seed in (("a", 3, "1"), ("b", 3, "2"), ("c", 4, "1")):
+        result = run_cli(tmp_path / name, seed, hash_seed)
+        assert result.returncode == 0, result.stderr
+    first = files(tmp_path / "a")
+    assert first == files(tmp_path / "b")
+    assert first != files(tmp_path / "c")
+    bills = [name for name in first if name.endswith("bill.pdf")]
+    eobs = [name for name in first if name.endswith("eob.pdf")]
+    assert len(bills) == 9
+    assert 0 < len(eobs) < 9
+
+
+def test_command_refuses_to_mix_with_an_earlier_set(tmp_path: Path) -> None:
+    assert run_cli(tmp_path, 1).returncode == 0
+    again = run_cli(tmp_path, 2)
+    assert again.returncode == 2
+    assert "is not empty" in again.stderr
+
+
+def test_every_layout_belongs_to_one_split(samples: list[Generated]) -> None:
+    assert len(BILL_LAYOUTS) >= 12
+    assert len(EOB_LAYOUTS) >= 4
+    for layouts in (BILL_LAYOUTS, EOB_LAYOUTS):
+        assert {layout.split for layout in layouts} == set(SPLITS)
+        # A layout copied into another split under a new name would repeat one of these.
+        for key in (
+            [layout.name for layout in layouts],
+            [layout.title for layout in layouts],
+            [tuple((c.key, c.heading) for c in layout.columns) for layout in layouts],
+        ):
+            assert len(set(key)) == len(layouts)
+    used: set[str] = set()
+    for sample in samples:
+        for layout in (sample.bill_layout, sample.eob_layout):
+            if layout:
+                assert layout.split == sample.split
+                used.add(layout.name)
+    assert {layout.name for layout in BILL_LAYOUTS} <= used
+
+
+def implied_findings(bill: Bill, eob: Eob | None) -> list[tuple[str, list[str], int | None]]:
+    """What the documented meaning of each check says about the documents alone."""
+    found: list[tuple[str, list[str], int | None]] = []
+    groups = defaultdict(list)
+    for line in bill.lines:
+        assert line.code
+        key = (line.serviceDate, line.serviceTime, line.code, tuple(sorted(line.modifiers or [])))
+        groups[(*key, line.units, line.chargeCents)].append(line)
+        price = CODES[line.code]["referencePriceCents"]
+        if price and line.chargeCents > HIGH_PRICE_FACTOR * price * line.units:
+            found.append(("high_price", [line.id], None))
+    for group in groups.values():
+        if len(group) > 1:
+            extra = (len(group) - 1) * group[0].chargeCents
+            found.append(("duplicate_charge", sorted(line.id for line in group), extra))
+    for rule in RULES:
+        for main in bill.lines:
+            for other in bill.lines:
+                if (
+                    (main.code, other.code) == (rule["code"], rule["includes"])
+                    and main.serviceDate == other.serviceDate
+                    and main.serviceDate.isoformat() >= rule["effectiveFrom"]
+                    and not (rule["modifierAllowed"] and other.modifiers)
+                ):
+                    ids = sorted([main.id, other.id])
+                    found.append(("code_conflict", ids, other.chargeCents))
+    if eob and bill.totals.patientDueCents > eob.patientOwesCents:
+        difference = bill.totals.patientDueCents - eob.patientOwesCents
+        found.append(("eob_mismatch", [], difference))
+    return found
+
+
+def test_answer_key_matches_the_documents(samples: list[Generated]) -> None:
+    for sample in samples:
+        listed = [
+            (f["check"], sorted(f["lineIds"]), f.get("amountCents"))
+            for f in sample.expected["findings"]
+        ]
+        assert sorted(listed, key=str) == sorted(
+            implied_findings(sample.bill, sample.eob), key=str
+        ), sample.path.name
+    for split in SPLITS:
+        planted = {f["check"] for s in samples if s.split == split for f in s.expected["findings"]}
+        assert planted == set(ERRORS), split
+
+
+def test_sets_hold_clean_bills_and_valid_cases(samples: list[Generated]) -> None:
+    assert any(s.bill.lines and not s.expected["findings"] for s in samples)
+    reasons = set()
+    for sample in samples:
+        flagged = {(f["check"], i) for f in sample.expected["findings"] for i in f["lineIds"]}
+        lines = {line.id: line for line in sample.bill.lines}
+        for case in sample.expected["mustNotFlag"]:
+            assert not {(case["check"], i) for i in case["lineIds"]} & flagged
+            first, second = (lines[i] for i in case["lineIds"])
+            if case["check"] == "duplicate_charge":
+                assert (first.serviceDate, first.code, first.units, first.chargeCents) == (
+                    second.serviceDate,
+                    second.code,
+                    second.units,
+                    second.chargeCents,
+                )
+                told_apart = "modifier" if first.modifiers != second.modifiers else "time"
+                reasons.add(told_apart)
+            else:
+                reasons.add(case["check"])
+    assert reasons == {"modifier", "time", "code_conflict"}
+
+
+def test_some_bills_have_no_line_items(samples: list[Generated]) -> None:
+    summaries = [s for s in samples if not s.bill.lines]
+    assert {s.split for s in summaries} == set(SPLITS)
+    for sample in summaries:
+        assert sample.expected == {"findings": [], "mustNotFlag": []}
+        assert sample.bill.totals.patientDueCents > 0
+
+
+def page_texts(path: Path) -> list[str]:
+    with pdfplumber.open(path) as document:
+        return [page.extract_text() for page in document.pages]
+
+
+def test_identity_is_printed_but_never_in_the_json(samples: list[Generated]) -> None:
+    for sample in samples:
+        printed = "\n".join(
+            text for pdf in sorted(sample.path.glob("*.pdf")) for text in page_texts(pdf)
+        )
+        data = "".join(
+            (sample.path / name).read_text()
+            for name in ("bill.json", "eob.json", "expected.json")
+            if (sample.path / name).exists()
+        )
+        assert set(sample.identity) == {"names", "addressLines", "birthDates", "memberNumbers"}
+        for values in sample.identity.values():
+            assert values
+            for value in values:
+                assert value in printed, (sample.path.name, value)
+                assert value not in data, (sample.path.name, value)
+
+
+def check_evidence(sample: Generated) -> None:
+    def assert_boxes(path: Path, wanted: list[tuple[Evidence, list[str]]]) -> None:
+        with pdfplumber.open(path) as document:
+            for evidence, values in wanted:
+                box = evidence.box
+                page = document.pages[evidence.page - 1]
+                # Only text wholly inside the box counts.
+                text = page.within_bbox((box.x0, box.y0, box.x1, box.y1)).extract_text()
+                for value in values:
+                    assert value in text, (path, value, text)
+
+    def assert_apart(boxes: list[Evidence]) -> None:
+        ordered = sorted(boxes, key=lambda e: (e.page, e.box.y0))
+        for above, below in zip(ordered, ordered[1:], strict=False):
+            assert above.page < below.page or above.box.y1 <= below.box.y0
+
+    layout = sample.bill_layout
+    totals = sample.bill.totals
+    assert totals.patientDueEvidence
+    wanted = [(totals.patientDueEvidence, [layout.money(totals.patientDueCents)])]
+    for line in sample.bill.lines:
+        values = [line.description, layout.money(line.chargeCents), str(line.units)]
+        values += [
+            layout.day(line.serviceDate.isoformat()),
+            line.code or "",
+            *(line.modifiers or []),
+        ]
+        if line.serviceTime:
+            values.append(layout.clock(line.serviceTime))
+        wanted.append((line.evidence, values))
+    assert_boxes(sample.path / "bill.pdf", wanted)
+    assert_apart([line.evidence for line in sample.bill.lines])
+
+    if sample.eob:
+        eob_layout = sample.eob_layout
+        assert eob_layout and sample.eob.patientOwesEvidence
+        owes = eob_layout.money(sample.eob.patientOwesCents)
+        wanted = [(sample.eob.patientOwesEvidence, [owes])]
+        for item in sample.eob.lines:
+            values = [item.description, eob_layout.day(item.serviceDate.isoformat())]
+            values += [eob_layout.money(item.billedCents), eob_layout.money(item.patientOwesCents)]
+            wanted.append((item.evidence, values))
+        assert_boxes(sample.path / "eob.pdf", wanted)
+        assert_apart([item.evidence for item in sample.eob.lines])
+
+
+def test_evidence_contains_its_value(samples: list[Generated]) -> None:
+    for sample in samples:
+        check_evidence(sample)
+
+
+@pytest.mark.parametrize("number", range(len(BILL_LAYOUTS)), ids=lambda n: BILL_LAYOUTS[n].name)
+def test_evidence_on_every_layout_across_pages(tmp_path: Path, number: int) -> None:
+    bill_layout = BILL_LAYOUTS[number]
+    eob_layout = EOB_LAYOUTS[number % len(EOB_LAYOUTS)]
+    path = tmp_path / "long"
+    rng = random.Random(number)  # noqa: S311
+    errors = ("eob_mismatch",)  # guarantees an EOB
+    write_sample(path, rng, bill_layout, eob_layout, errors, long=True)
+    sample = load(path, bill_layout.split, bill_layout.name, eob_layout.name)
+    assert max(line.evidence.page for line in sample.bill.lines) > 1
+    check_evidence(sample)
+
+
+def test_totals_add_up_unless_a_mismatch_is_planted(samples: list[Generated]) -> None:
+    for sample in samples:
+        totals = sample.bill.totals
+        if sample.bill.lines:
+            assert sum(line.chargeCents for line in sample.bill.lines) == totals.chargesCents
+        credits = (totals.adjustmentsCents or 0) + (totals.insurancePaidCents or 0)
+        assert totals.chargesCents - credits == totals.patientDueCents
+        if not sample.eob:
+            continue
+        for line in sample.eob.lines:
+            assert line.allowedCents - line.planPaidCents == line.patientOwesCents
+        assert (
+            sum(line.patientOwesCents for line in sample.eob.lines) == sample.eob.patientOwesCents
+        )
+        planted = sum(
+            f["amountCents"] for f in sample.expected["findings"] if f["check"] == "eob_mismatch"
+        )
+        assert totals.patientDueCents - sample.eob.patientOwesCents == planted
+
+
+def test_only_fictional_codes_and_every_page_says_so(samples: list[Generated]) -> None:
+    for sample in samples:
+        for line in sample.bill.lines:
+            assert line.code in CODES
+            assert set(line.modifiers or []) <= {"M1", "M2"}
+        for pdf in sample.path.glob("*.pdf"):
+            for text in page_texts(pdf):
+                assert "Fictional sample." in text, pdf
+
+
+def test_overlapping_columns_are_refused(tmp_path: Path) -> None:
+    page = Page(tmp_path / "x.pdf", "bill", BILL_CLASSIC)
+    columns = (Column("a", "A", 40), Column("b", "B", 60))
+    with pytest.raises(ValueError, match="columns overlap"):
+        page.row(columns, ["a long value", "another"])
+
+
+def test_generated_sets_are_not_committed() -> None:
+    result = subprocess.run(
+        ["git", "check-ignore", "-q", "data/generated/test/manifest.json"],  # noqa: S607
+        cwd=REPO,
+        check=False,
+    )
+    assert result.returncode == 0
