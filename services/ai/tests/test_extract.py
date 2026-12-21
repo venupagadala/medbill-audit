@@ -7,7 +7,7 @@ import pytest
 from ai_fakes import FakeProvider, make_pdf, rows
 from medbill_ai.duplicate import check_duplicates
 from medbill_ai.extract import BillExtraction, extract_bill, extract_eob
-from medbill_contracts.models import Bill, Eob
+from medbill_contracts.models import Bill, BillLine, Eob
 
 ROOT = Path(__file__).parents[3]
 SAMPLE = ROOT / "data/samples/er-001"
@@ -65,31 +65,47 @@ def paths(result: BillExtraction) -> set[str]:
     return {field.path for field in result.unclear}
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [("charge", "$999.00"), ("serviceDate", "2026-10-15"), ("units", "3"), ("charge", None)],
-    ids=["invented amount", "invented date", "invented units", "missing"],
-)
-def test_ungrounded_required_value_omits_the_row(field: str, value: object) -> None:
-    data = reply("bill")
-    data["lines"][0][field] = value
-    result = sample_bill(data)
-    name = "chargeCents" if field == "charge" else field
-    assert f"/bill/lines/-/{name}" in paths(result)
-    assert len(result.lines) == 9 and result.rows_omitted
-    assert result.lines[0].description == "Metabolic blood panel"
+def lines_of(result: BillExtraction) -> list[BillLine]:
+    assert result.bill
+    return result.bill.lines
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    [("code", "DEMO-999"), ("serviceTime", "07:00"), ("serviceTime", "99:99")],
+    ("field", "value", "name"),
+    [
+        ("charge", "$999.00", "chargeCents"),
+        ("charge", None, "chargeCents"),
+        ("serviceDate", "2026-10-15", "serviceDate"),
+        ("units", "3", "units"),
+        ("description", "Invented", "description"),
+        ("code", "DEMO-999", "code"),
+        ("serviceTime", "07:00", "serviceTime"),
+        ("serviceTime", "99:99", "serviceTime"),
+    ],
 )
-def test_ungrounded_optional_value_is_left_out(field: str, value: str) -> None:
+def test_an_ungrounded_value_is_absent_and_unclear(field: str, value: object, name: str) -> None:
     data = reply("bill")
     data["lines"][0][field] = value
     result = sample_bill(data)
-    assert getattr(result.lines[0], field) is None
-    assert f"/bill/lines/0/{field}" in paths(result)
+    assert len(lines_of(result)) == 10
+    assert getattr(lines_of(result)[0], name) is None
+    assert paths(result) == {f"/bill/lines/0/{name}"}
+
+
+def test_unreadable_header_and_total_values_are_absent() -> None:
+    data = reply("bill")
+    data["provider"]["value"] = "Other Hospital"
+    data["statementDate"]["value"] = ""
+    data["totals"]["patientDue"]["value"] = "$1.00"
+    result = sample_bill(data)
+    assert result.bill
+    assert result.bill.provider is None and result.bill.statementDate is None
+    assert result.bill.totals.patientDueCents is None
+    assert paths(result) == {
+        "/bill/provider",
+        "/bill/statementDate",
+        "/bill/totals/patientDueCents",
+    }
 
 
 def test_other_date_and_money_formats_are_accepted() -> None:
@@ -116,7 +132,7 @@ def test_other_date_and_money_formats_are_accepted() -> None:
         },
     }
     result = extract_bill(make_pdf(lines), FakeProvider(json.dumps(data)))
-    assert [(x.chargeCents, x.serviceTime) for x in result.lines] == [(123450, "19:05")]
+    assert [(x.chargeCents, x.serviceTime) for x in lines_of(result)] == [(123450, "19:05")]
     assert paths(result) == {"/bill/accountNumber"}
 
 
@@ -125,7 +141,7 @@ def test_bad_citation_omits_the_row(cites: object) -> None:
     data = reply("bill")
     data["lines"][0]["cites"] = cites
     result = sample_bill(data)
-    assert len(result.lines) == 9
+    assert len(lines_of(result)) == 9
     assert "/bill/lines/-" in paths(result)
 
 
@@ -133,7 +149,7 @@ def test_an_invented_repeat_of_a_row_is_rejected() -> None:
     data = reply("bill")
     data["lines"].insert(1, data["lines"][0])
     result = sample_bill(data)
-    assert len(result.lines) == 10
+    assert len(lines_of(result)) == 10
     assert "/bill/lines/-" in paths(result)
 
 
@@ -151,7 +167,7 @@ def test_an_invented_repeat_of_a_row_is_rejected() -> None:
 )
 def test_unreadable_reply_is_reported_not_guessed(text: str) -> None:
     result = sample_bill(text)
-    assert result.bill is None and result.lines == []
+    assert result.bill is None
     assert paths(result) == {"/bill"}
 
 
@@ -163,8 +179,8 @@ def test_hostile_types_in_a_reply_do_not_crash() -> None:
     data["lines"][1]["modifiers"] = 5
     data["lines"][2]["description"] = "x" * 10_000
     result = sample_bill(data)
-    assert result.bill is None
-    assert {"/bill/provider", "/bill/statementDate", "/bill/lines/-/description"} <= paths(result)
+    assert len(lines_of(result)) == 9
+    assert {"/bill/provider", "/bill/statementDate", "/bill/lines/1/description"} <= paths(result)
 
 
 def test_totals_that_do_not_add_up_are_unclear() -> None:
@@ -229,7 +245,7 @@ def test_instructions_in_a_bill_do_not_change_the_output() -> None:
     provider = FakeProvider(json.dumps(data))
     result = extract_bill(pdf, provider)
     assert " ".join(provider.sent.splitlines()[-1].split()) == f"6| {order}"
-    _, findings = check_duplicates(result.lines)
+    _, findings = check_duplicates(lines_of(result), result.unclear)
     assert [f.lineIds for f in findings] == [["bill-1", "bill-2"]]
 
     # A model that obeys the text and drops the repeat is caught.

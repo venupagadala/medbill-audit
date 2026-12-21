@@ -88,17 +88,15 @@ Ground = Callable[[str, str], Any]
 
 @dataclass(frozen=True)
 class BillExtraction:
-    bill: Bill | None  # None when a required header or total could not be read.
-    lines: list[BillLine]
+    bill: Bill | None  # None only when the model's reply could not be read.
     unclear: list[UnclearField]
     itemized: bool
-    rows_omitted: bool
+    rows_omitted: bool  # Rows that could not be placed on the page, so are not in the bill.
 
 
 @dataclass(frozen=True)
 class EobExtraction:
     eob: Eob | None
-    lines: list[EobLine]
     unclear: list[UnclearField]
 
 
@@ -192,7 +190,7 @@ class _Reader:
         found = self.value(path, item.get("value"), numbers, ground, optional=optional)
         return found, self.evidence(numbers) if numbers and found is not None else None
 
-    def number(self, source: object, path: str, kind: str) -> str:
+    def number(self, source: object, path: str, kind: str) -> str | None:
         """An account or claim number, which the model sees only as a placeholder."""
 
         def restore(value: str, cited: str) -> str | None:
@@ -201,7 +199,8 @@ class _Reader:
                 return self.text.restorable.get(token)
             return None
 
-        return self.field(source, path, restore)[0] or ""
+        value: str | None = self.field(source, path, restore)[0]
+        return value
 
     def rows(self) -> list[tuple[dict[str, Any], list[int]]]:
         """Rows with a usable citation. A line of the document backs one row only."""
@@ -245,69 +244,56 @@ def _amount_taken_off(value: str, cited: str) -> int | None:
     return None if cents is None else abs(cents)
 
 
-def _bill_row(
-    reader: _Reader, row: dict[str, Any], numbers: list[int], index: int
-) -> BillLine | None:
-    path = f"/lines/{index}"
-    before = len(reader.unclear)
-    required = {
-        "serviceDate": reader.value(
-            f"{path}/serviceDate", row.get("serviceDate"), numbers, grounding.day
-        ),
-        "description": reader.value(
-            f"{path}/description", row.get("description"), numbers, grounding.phrase
-        ),
-        "units": reader.value(f"{path}/units", row.get("units"), numbers, grounding.count),
-        "chargeCents": reader.value(
-            f"{path}/chargeCents", row.get("charge"), numbers, grounding.money
-        ),
-    }
-    if None in required.values():
-        # The row cannot be represented, so its fields point past the end of the list.
-        for field in reader.unclear[before:]:
-            field.path = field.path.replace(path, "/lines/-")
-        reader.rows_omitted = True
-        return None
+def _bill_row(reader: _Reader, row: dict[str, Any], numbers: list[int], index: int) -> BillLine:
+    def read(name: str, source: str, ground: Ground, *, optional: bool = False) -> Any:
+        path = f"/lines/{index}/{name}"
+        return reader.value(path, row.get(source), numbers, ground, optional=optional)
+
     modifiers = row.get("modifiers") or []
     if not isinstance(modifiers, list):
         modifiers = [None]
     found = [
-        reader.value(f"{path}/modifiers", modifier, numbers, grounding.token)
+        reader.value(f"/lines/{index}/modifiers", modifier, numbers, grounding.token)
         for modifier in modifiers
     ]
     return BillLine(
         id=f"bill-{index + 1}",
-        serviceTime=reader.value(
-            f"{path}/serviceTime", row.get("serviceTime"), numbers, grounding.time, optional=True
-        ),
-        code=reader.value(f"{path}/code", row.get("code"), numbers, grounding.token, optional=True),
+        serviceDate=read("serviceDate", "serviceDate", grounding.day),
+        serviceTime=read("serviceTime", "serviceTime", grounding.time, optional=True),
+        code=read("code", "code", grounding.token, optional=True),
         # Half a list would be a guess.
         modifiers=found if found and None not in found else None,
+        description=read("description", "description", grounding.phrase),
+        units=read("units", "units", grounding.count),
+        chargeCents=read("chargeCents", "charge", grounding.money),
         evidence=reader.evidence(numbers),
-        **required,
     )
+
+
+def _total(amounts: list[int | None]) -> int | None:
+    """The sum, or None when any amount is missing."""
+    known = [amount for amount in amounts if amount is not None]
+    return sum(known) if len(known) == len(amounts) else None
 
 
 def extract_bill(pdf: bytes, provider: Provider) -> BillExtraction:
     reader = _ask(pdf, provider, DocumentKind.bill, "hospital bill", BILL_SCHEMA)
     if reader.data is None:
-        return BillExtraction(None, [], reader.unclear, itemized=True, rows_omitted=True)
+        return BillExtraction(None, reader.unclear, itemized=True, rows_omitted=True)
     data, totals = reader.data, reader.data["totals"]
 
     provider_name, _ = reader.field(data.get("provider"), "/provider", grounding.phrase)
     account = reader.number(data.get("accountNumber"), "/accountNumber", "ACCOUNT")
     statement, _ = reader.field(data.get("statementDate"), "/statementDate", grounding.day)
-
-    lines: list[BillLine] = []
-    for row, numbers in reader.rows():
-        line = _bill_row(reader, row, numbers, len(lines))
-        if line:
-            lines.append(line)
+    lines = [
+        _bill_row(reader, row, numbers, index) for index, (row, numbers) in enumerate(reader.rows())
+    ]
     itemized = bool(data["lines"])
 
     money = grounding.money
     charges, _ = reader.field(totals.get("charges"), "/totals/chargesCents", money)
     due, due_at = reader.field(totals.get("patientDue"), "/totals/patientDueCents", money)
+    before = len(reader.unclear)
     adjustments, _ = reader.field(
         totals.get("adjustments"), "/totals/adjustmentsCents", _amount_taken_off, optional=True
     )
@@ -317,13 +303,19 @@ def extract_bill(pdf: bytes, provider: Provider) -> BillExtraction:
         _amount_taken_off,
         optional=True,
     )
+    credits_read = len(reader.unclear) == before
     reader.flag_skipped_rows()
 
-    if itemized and charges is not None and sum(x.chargeCents for x in lines) != charges:
+    line_sum = _total([line.chargeCents for line in lines])
+    if itemized and None not in (charges, line_sum) and line_sum != charges:
         reader.flag(
             "/totals/chargesCents", "The line charges do not add up to this total", str(charges)
         )
-    if None not in (charges, due) and charges - (adjustments or 0) - (paid or 0) != due:
+    if (
+        credits_read
+        and None not in (charges, due)
+        and charges - (adjustments or 0) - (paid or 0) != due
+    ):
         reader.flag(
             "/totals/patientDueCents",
             "Charges less adjustments and payments do not equal this amount",
@@ -331,70 +323,56 @@ def extract_bill(pdf: bytes, provider: Provider) -> BillExtraction:
             due_at,
         )
 
-    bill = None
-    if None not in (statement, charges, due):
-        bill = Bill(
-            provider=provider_name or "",
-            accountNumber=account,
-            statementDate=statement,
-            lines=lines,
-            totals=BillTotals(
-                chargesCents=charges,
-                adjustmentsCents=adjustments,
-                insurancePaidCents=paid,
-                patientDueCents=due,
-                patientDueEvidence=due_at,
-            ),
-        )
-    return BillExtraction(bill, lines, reader.unclear, itemized, reader.rows_omitted)
+    bill = Bill(
+        provider=provider_name,
+        accountNumber=account,
+        statementDate=statement,
+        lines=lines,
+        totals=BillTotals(
+            chargesCents=charges,
+            adjustmentsCents=adjustments,
+            insurancePaidCents=paid,
+            patientDueCents=due,
+            patientDueEvidence=due_at,
+        ),
+    )
+    return BillExtraction(bill, reader.unclear, itemized, reader.rows_omitted)
 
 
-def _eob_row(
-    reader: _Reader, row: dict[str, Any], numbers: list[int], index: int
-) -> EobLine | None:
-    path = f"/lines/{index}"
-    before = len(reader.unclear)
-    fields: dict[str, Any] = {
-        "serviceDate": reader.value(
-            f"{path}/serviceDate", row.get("serviceDate"), numbers, grounding.day
-        ),
-        "description": reader.value(
-            f"{path}/description", row.get("description"), numbers, grounding.phrase
-        ),
-    }
-    for name in ("billed", "allowed", "planPaid", "patientOwes"):
-        fields[f"{name}Cents"] = reader.value(
-            f"{path}/{name}Cents", row.get(name), numbers, grounding.money
-        )
-    if None in fields.values():
-        for field in reader.unclear[before:]:
-            field.path = field.path.replace(path, "/lines/-")
-        reader.rows_omitted = True
-        return None
-    return EobLine(id=f"eob-{index + 1}", evidence=reader.evidence(numbers), **fields)
+def _eob_row(reader: _Reader, row: dict[str, Any], numbers: list[int], index: int) -> EobLine:
+    def read(name: str, source: str, ground: Ground) -> Any:
+        return reader.value(f"/lines/{index}/{name}", row.get(source), numbers, ground)
+
+    return EobLine(
+        id=f"eob-{index + 1}",
+        serviceDate=read("serviceDate", "serviceDate", grounding.day),
+        description=read("description", "description", grounding.phrase),
+        billedCents=read("billedCents", "billed", grounding.money),
+        allowedCents=read("allowedCents", "allowed", grounding.money),
+        planPaidCents=read("planPaidCents", "planPaid", grounding.money),
+        patientOwesCents=read("patientOwesCents", "patientOwes", grounding.money),
+        evidence=reader.evidence(numbers),
+    )
 
 
 def extract_eob(pdf: bytes, provider: Provider) -> EobExtraction:
     reader = _ask(pdf, provider, DocumentKind.eob, "insurance explanation of benefits", EOB_SCHEMA)
     if reader.data is None:
-        return EobExtraction(None, [], reader.unclear)
+        return EobExtraction(None, reader.unclear)
     data = reader.data
 
     plan, _ = reader.field(data.get("plan"), "/plan", grounding.phrase)
     claim = reader.number(data.get("claimNumber"), "/claimNumber", "CLAIM")
     provider_name, _ = reader.field(data.get("provider"), "/provider", grounding.phrase)
-
-    lines: list[EobLine] = []
-    for row, numbers in reader.rows():
-        line = _eob_row(reader, row, numbers, len(lines))
-        if line:
-            lines.append(line)
-
+    lines = [
+        _eob_row(reader, row, numbers, index) for index, (row, numbers) in enumerate(reader.rows())
+    ]
     owes, owes_at = reader.field(
         data["totals"].get("patientOwes"), "/patientOwesCents", grounding.money
     )
     reader.flag_skipped_rows()
-    if owes is not None and lines and sum(x.patientOwesCents for x in lines) != owes:
+    line_sum = _total([line.patientOwesCents for line in lines])
+    if lines and None not in (owes, line_sum) and line_sum != owes:
         reader.flag(
             "/patientOwesCents",
             "The amounts on the lines do not add up to this total",
@@ -402,14 +380,12 @@ def extract_eob(pdf: bytes, provider: Provider) -> EobExtraction:
             owes_at,
         )
 
-    eob = None
-    if owes is not None:
-        eob = Eob(
-            plan=plan or "",
-            claimNumber=claim,
-            provider=provider_name or "",
-            lines=lines,
-            patientOwesCents=owes,
-            patientOwesEvidence=owes_at,
-        )
-    return EobExtraction(eob, lines, reader.unclear)
+    eob = Eob(
+        plan=plan,
+        claimNumber=claim,
+        provider=provider_name,
+        lines=lines,
+        patientOwesCents=owes,
+        patientOwesEvidence=owes_at,
+    )
+    return EobExtraction(eob, reader.unclear)

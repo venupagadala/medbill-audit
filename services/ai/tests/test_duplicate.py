@@ -1,7 +1,15 @@
 from pathlib import Path
 
+import pytest
 from medbill_ai.duplicate import check_duplicates
-from medbill_contracts.models import Bill, BillLine, Box, DocumentKind, Evidence
+from medbill_contracts.models import (
+    Bill,
+    BillLine,
+    Box,
+    DocumentKind,
+    Evidence,
+    UnclearField,
+)
 
 SAMPLE = Path(__file__).parents[3] / "data/samples/er-001/bill.json"
 EVIDENCE = Evidence(document=DocumentKind.bill, page=1, box=Box(x0=0, y0=0, x1=1, y1=1))
@@ -53,25 +61,34 @@ def test_modifier_order_does_not_matter() -> None:
     assert found(*pair) == [(["bill-1", "bill-2"], "high", 14000)]
 
 
-def test_a_missing_time_lowers_confidence() -> None:
-    both = [(["bill-1", "bill-2"], "medium", 14000)]
-    assert found(line(1), line(2, serviceTime=None)) == both
-    assert found(line(1, serviceTime=None), line(2, serviceTime=None)) == both
+def test_lines_that_both_lack_a_time_match_with_less_confidence() -> None:
+    pair = line(1, serviceTime=None), line(2, serviceTime=None)
+    assert found(*pair) == [(["bill-1", "bill-2"], "medium", 14000)]
 
 
-def test_without_codes_the_description_is_compared_with_less_confidence() -> None:
-    plain: dict[str, object] = {"code": None, "serviceTime": None}
-    assert found(line(1, **plain), line(2, **plain))[0][1] == "low"
-    assert found(line(1, **plain), line(2, **plain, description="Other")) == []
+@pytest.mark.parametrize("field", ["serviceTime", "code"])
+def test_a_value_on_only_one_line_is_not_a_match_and_is_partial(field: str) -> None:
+    run, findings = check_duplicates([line(1), line(2, **{field: None})])
+    assert findings == []
+    assert run.status == "partial" and run.reason
+
+
+@pytest.mark.parametrize("field", ["serviceDate", "units", "chargeCents"])
+def test_a_line_missing_a_compared_value_is_not_judged(field: str) -> None:
+    run, findings = check_duplicates([line(1), line(2), line(3, **{field: None})])
+    assert [f.lineIds for f in findings] == [["bill-1", "bill-2"]]
+    assert run.status == "partial" and run.reason
+
+
+def test_an_unread_value_rules_out_high_confidence() -> None:
+    unclear = [UnclearField(path="/bill/lines/1/modifiers", reason="unreadable")]
+    run, findings = check_duplicates([line(1), line(2)], unclear)
+    assert [f.confidence for f in findings] == ["medium"]
+    assert run.status == "partial"
 
 
 def test_three_copies_put_two_charges_in_question() -> None:
     assert found(line(1), line(2), line(3))[0][2] == 28000
-
-
-def test_two_known_times_and_a_missing_one_question_one_charge() -> None:
-    lines = line(1), line(2, serviceTime="22:10"), line(3, serviceTime=None)
-    assert found(*lines) == [(["bill-1", "bill-2", "bill-3"], "medium", 14000)]
 
 
 def test_a_line_at_another_time_is_not_part_of_the_finding() -> None:
@@ -83,8 +100,8 @@ def test_a_reversal_cancels_one_copy() -> None:
     assert found(line(1), line(2), line(3, chargeCents=-14000)) == []
 
 
-def test_missing_rows_make_the_check_partial_or_not_run() -> None:
-    partial, _ = check_duplicates([line(1)], incomplete=True)
+def test_omitted_rows_make_the_check_partial_and_no_lines_not_run() -> None:
+    partial, _ = check_duplicates([line(1)], rows_omitted=True)
     assert partial.status == "partial" and partial.reason
     skipped, _ = check_duplicates([])
     assert skipped.status == "not_run" and skipped.reason
