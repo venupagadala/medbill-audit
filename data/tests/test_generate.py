@@ -4,13 +4,13 @@ import random
 import re
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pdfplumber
 import pytest
-from medbill_contracts.models import Bill, Eob, Evidence
+from medbill_contracts.models import Bill, BillLine, Eob, Evidence
 from medbill_data.complete import known
 from medbill_data.generate import (
     CODES,
@@ -28,6 +28,7 @@ REPO = Path(__file__).parents[2]
 LAYOUTS = {layout.name: layout for layout in (*BILL_LAYOUTS, *EOB_LAYOUTS)}
 # Any threshold from 2.5 to 4 times the reference price must give the answer key.
 HIGH_PRICE_FACTOR = 3
+RARE_SHARE = 0.05
 
 
 class Generated(NamedTuple):
@@ -163,7 +164,7 @@ def implied_findings(bill: Bill, eob: Eob | None) -> list[tuple[str, list[str], 
                     (main.code, other.code) == (rule["code"], rule["includes"])
                     and main.serviceDate == other.serviceDate
                     and known(main.serviceDate).isoformat() >= rule["effectiveFrom"]
-                    and not (rule["modifierAllowed"] and other.modifiers)
+                    and not (rule["modifierAllowed"] and (main.modifiers or other.modifiers))
                 ):
                     ids = sorted([main.id, other.id])
                     found.append(("code_conflict", ids, known(other.chargeCents)))
@@ -190,7 +191,6 @@ def test_answer_key_matches_the_documents(samples: list[Generated]) -> None:
 
 def test_errors_are_planted_on_lines_with_modifiers_and_units(large_sets: list[Generated]) -> None:
     seen = set()
-    unexcused = set()
     for sample in large_sets:
         lines = {line.id: line for line in sample.bill.lines}
         for finding in sample.expected["findings"]:
@@ -199,14 +199,84 @@ def test_errors_are_planted_on_lines_with_modifiers_and_units(large_sets: list[G
                 seen.add((sample.split, finding["check"], "modifier"))
             if any(known(line.units) > 1 for line in planted):
                 seen.add((sample.split, finding["check"], "units"))
-            for rule in RULES:
-                codes = {line.code: line for line in planted}
-                if set(codes) == {rule["code"], rule["includes"]} and not rule["modifierAllowed"]:
-                    unexcused.add(bool(codes[rule["includes"]].modifiers))
     checks = ("duplicate_charge", "code_conflict", "high_price")
     assert seen == {(s, c, f) for s in SPLITS for c in checks for f in ("modifier", "units")}
-    # A modifier does not excuse a pair whose rule allows none.
-    assert True in unexcused
+
+
+def test_every_modifier_case_of_a_code_pair_occurs(large_sets: list[Generated]) -> None:
+    rules = {frozenset((rule["code"], rule["includes"])): rule for rule in RULES}
+    seen = set()
+    for sample in large_sets:
+        lines = {line.id: line for line in sample.bill.lines}
+        for part in ("findings", "mustNotFlag"):
+            for case in sample.expected[part]:
+                if case["check"] != "code_conflict":
+                    continue
+                pair = {lines[i].code: lines[i] for i in case["lineIds"]}
+                rule = rules[frozenset(known(code) for code in pair)]
+                marked = tuple(bool(pair[rule[key]].modifiers) for key in ("code", "includes"))
+                seen.add((rule["modifierAllowed"], part, marked))
+    none, first, second, both = (False, False), (True, False), (False, True), (True, True)
+    assert seen == {
+        (True, "findings", none),
+        *((True, "mustNotFlag", marked) for marked in (first, second, both)),
+        *((False, "findings", marked) for marked in (none, first, second, both)),
+    }
+
+
+def line_features(line: BillLine, position: int, count: int) -> dict[str, object]:
+    charge = known(line.chargeCents)
+    return {
+        "units": line.units,
+        "modifier": bool(line.modifiers),
+        "code": line.code,
+        "time": line.serviceTime is not None,
+        "whole dollars": charge % 100 == 0,
+        "whole quarters": charge % 25 == 0,
+        "third of the bill": 3 * position // count,
+    }
+
+
+def test_no_feature_outside_its_definition_gives_a_planted_error_away(
+    large_sets: list[Generated],
+) -> None:
+    planted: dict[str, list[dict[str, object]]] = defaultdict(list)
+    # The innocent lines that each kind of error could be mistaken for.
+    peers: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for sample in large_sets:
+        flagged = {
+            i: finding["check"]
+            for finding in sample.expected["findings"]
+            for i in finding["lineIds"]
+        }
+        cases = {i: c["check"] for c in sample.expected["mustNotFlag"] for i in c["lineIds"]}
+        for position, line in enumerate(sample.bill.lines):
+            features = line_features(line, position, len(sample.bill.lines))
+            if line.id in flagged:
+                planted[flagged[line.id]].append(features)
+            elif line.id not in cases:
+                peers["high_price"].append(features)
+            elif cases[line.id] == "duplicate_charge":
+                peers["duplicate_charge"].append(features)
+            else:
+                peers["code_conflict"].append(features)
+    # What each definition speaks about, so may differ from innocent lines.
+    defined: dict[str, set[str]] = {
+        "duplicate_charge": set(),
+        "high_price": set(),
+        "code_conflict": {"code", "modifier"},
+    }
+    assert set(planted) == set(defined)
+    for check, excluded in defined.items():
+        for name in planted[check][0].keys() - excluded:
+            wanted = Counter(features[name] for features in planted[check])
+            innocent = Counter(features[name] for features in peers[check])
+            for value, count in wanted.items():
+                share = count / len(planted[check])
+                # A value this rare among planted lines can be missing elsewhere by chance.
+                if share < RARE_SHARE:
+                    continue
+                assert innocent[value] / len(peers[check]) >= share / 5, (check, name, value)
 
 
 def test_a_tiny_bill_can_still_hold_a_mismatch() -> None:

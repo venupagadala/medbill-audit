@@ -46,8 +46,10 @@ LONG_BILL_SHARE = 0.2
 MODIFIERS = ("M1", "M2")
 # How a plan can treat a line, with how common each is relative to the others.
 TREATMENTS = {"percentage": 1.0, "copay": 1.0, "deductible": 1.0, "fully_paid": 1.0, "denied": 0.3}
-# How often a planted error sits on a line with a modifier, which must not excuse it.
-PLANTED_MODIFIER_SHARE = 0.4
+# Every line starts with these odds of a modifier, so that carrying one says nothing by itself.
+MODIFIER_SHARE = 0.3
+# Which of the two codes of a rule carry a modifier: (first code, included code).
+PLACEMENTS = ((False, False), (True, False), (False, True), (True, True))
 EOB_SHARE = 0.5
 
 Line = dict[str, Any]
@@ -84,13 +86,13 @@ class _Builder:
         """Up to three units, never more than a day allows."""
         return self.rng.randrange(1, min(CODES[code]["maxUnitsPerDay"] or 1, 3) + 1)
 
-    def maybe_mark(self, line: Line) -> None:
-        if self.rng.random() < PLANTED_MODIFIER_SHARE:
+    def mark(self, line: Line, marked: bool) -> None:
+        line.pop("modifiers", None)
+        if marked:
             line["modifiers"] = [self.rng.choice(MODIFIERS)]
 
-    def add(
-        self, code: str, day: str, units: int = 1, multiple: tuple[float, float] = NORMAL_PRICE
-    ) -> Line:
+    def add(self, code: str, day: str, multiple: tuple[float, float] = NORMAL_PRICE) -> Line:
+        units = self.units(code)
         price = CODES[code]["referencePriceCents"]
         charge = (
             self.rng.randrange(2000, 20000, 25)
@@ -106,6 +108,7 @@ class _Builder:
         }
         if self.timed:
             line["serviceTime"] = self.time()
+        self.mark(line, self.rng.random() < MODIFIER_SHARE)
         self.lines.append(line)
         return line
 
@@ -118,15 +121,13 @@ class _Builder:
         """An exact repeat: same day, time, code, modifiers, units and charge."""
         choice = self.pick(list(CODES))
         assert choice  # noqa: S101 - planted first, while every code is free
-        line = self.add(*choice, self.units(choice[0]))
-        self.maybe_mark(line)
+        line = self.add(*choice)
         self.findings.append(("duplicate_charge", [line, self.copy(line)], line["chargeCents"]))
 
     def high_price(self) -> None:
         choice = self.pick([c for c, entry in CODES.items() if entry["referencePriceCents"]])
         assert choice  # noqa: S101
-        line = self.add(*choice, self.units(choice[0]), HIGH_PRICE)
-        self.maybe_mark(line)
+        line = self.add(*choice, HIGH_PRICE)
         self.findings.append(("high_price", [line], None))
 
     def pair(self, rules: list[dict[str, Any]]) -> tuple[dict[str, Any], Line, Line] | None:
@@ -141,43 +142,49 @@ class _Builder:
         if not options:
             return None
         rule, day = self.rng.choice(options)
-        main, included = (
-            self.add(code, day, self.units(code)) for code in (rule["code"], rule["includes"])
-        )
-        return rule, main, included
+        return rule, self.add(rule["code"], day), self.add(rule["includes"], day)
+
+    def place(self, pair: tuple[Line, Line], choices: Sequence[tuple[bool, bool]]) -> None:
+        for line, marked in zip(pair, self.rng.choice(choices), strict=True):
+            self.mark(line, marked)
 
     def code_conflict(self) -> None:
-        """Both codes of a rule on one day, with no modifier that would allow it."""
+        """Both codes of a rule on one day, with nothing that excuses them.
+
+        Where a rule allows a modifier, M1 or M2 on either line excuses the pair. Where it does
+        not, no modifier does.
+        """
         found = self.pair(RULES)
         assert found  # noqa: S101
         rule, main, included = found
-        if not rule["modifierAllowed"]:
-            self.maybe_mark(included)
+        self.place((main, included), PLACEMENTS[:1] if rule["modifierAllowed"] else PLACEMENTS)
         self.findings.append(("code_conflict", [main, included], included["chargeCents"]))
 
     def allowed_pair(self) -> None:
         found = self.pair([rule for rule in RULES if rule["modifierAllowed"]])
         if found:
             _, main, included = found
-            included["modifiers"] = [self.rng.choice(MODIFIERS)]
+            self.place((main, included), PLACEMENTS[1:])
             reason = "A modifier allows both codes."
             self.must_not_flag.append(("code_conflict", [main, included], reason))
 
     def valid_repeat(self) -> None:
-        """Same day, code, units and charge, told apart by a modifier or by the time."""
-        choice = self.pick([c for c, e in CODES.items() if (e["maxUnitsPerDay"] or 0) >= 2])
+        """Same day, code, units and charge, told apart by the modifiers or by the time."""
+        choice = self.pick(list(CODES))
         if not choice:
             return
         line = self.add(*choice)
         twin = self.copy(line)
-        kinds = [*MODIFIERS, "time"] if self.timed else list(MODIFIERS)
-        kind = self.rng.choice(kinds)
-        if kind != "time":
-            twin["modifiers"] = [kind]
-            reason = f"The {kind} modifier marks a separate service."
-        else:
+        by_time = self.timed and self.rng.random() < 0.4
+        if by_time:
             reason = "Performed at different times."
-        if self.timed and kind != "M2":
+        else:
+            others = [m for m in ([], *([m] for m in MODIFIERS)) if m != line.get("modifiers", [])]
+            twin.pop("modifiers", None)
+            if modifiers := self.rng.choice(others):
+                twin["modifiers"] = modifiers
+            reason = "Different modifiers mark separate services."
+        if by_time or (self.timed and self.rng.random() < 0.5):
             while twin["serviceTime"] == line["serviceTime"]:
                 twin["serviceTime"] = self.time()
         self.must_not_flag.append(("duplicate_charge", [line, twin], reason))
@@ -191,7 +198,7 @@ class _Builder:
                 if sum(line["serviceDate"] == day for line in self.lines) >= wanted:
                     break
                 if self.free(code, day):
-                    self.add(code, day, self.units(code))
+                    self.add(code, day)
 
 
 def _ordered(rng: random.Random, lines: list[Line], layout: Layout) -> list[Line]:
