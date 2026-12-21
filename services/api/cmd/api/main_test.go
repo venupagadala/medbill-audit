@@ -123,7 +123,8 @@ func TestShutdownKeepsToItsLimit(t *testing.T) {
 
 func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 	hosted := map[string]string{
-		"DATABASE_URL": "postgres://db.example/medbill",
+		// With TLS off there is no second attempt, so only the first host is listed.
+		"DATABASE_URL": "postgres://db.example/medbill?sslmode=disable",
 		"WEB_ORIGIN":   "https://web.example",
 		"AI_URL":       "https://ai.example",
 	}

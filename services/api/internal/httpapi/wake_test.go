@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -51,6 +52,8 @@ func TestAnUnreachableAIServiceDoesNotFailTheRequest(t *testing.T) {
 func TestOnlyOneWakeCallIsOutAndOneMoreFollows(t *testing.T) {
 	release := make(chan struct{})
 	a := newAPI(t, func(http.ResponseWriter, *http.Request) { <-release })
+	releaseAll := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseAll) // a failure must not leave the fake waiting
 	a.waker.Wake()
 	a.wake()
 	for range 20 {
@@ -62,7 +65,7 @@ func TestOnlyOneWakeCallIsOutAndOneMoreFollows(t *testing.T) {
 		t.Fatal("a second call was sent while the first was out")
 	case <-time.After(300 * time.Millisecond):
 	}
-	close(release)
+	releaseAll()
 	a.wake()
 	a.waker.calls.Wait()
 	if extra := len(a.wakes); extra != 0 {
