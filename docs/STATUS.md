@@ -30,7 +30,7 @@ Sprint 0, 1A (sample generator), 1B (API core), 1D (security baseline) and the s
 
 - Billing codes are fictional on purpose; the real ones are licensed. See [data and privacy](architecture/04-data-and-privacy.md).
 - Security has high priority. See [security](architecture/07-security.md).
-- Code reads every value of a bill. A model is asked only which field an unclear column holds, so a clear bill sends nothing, and an unclear one sends only headings and column kinds. Venu approved this on 2026-12-21. Finding names by pattern was tried first and missed many. Chat and letters send stored lines, totals and findings; see the [security rules](architecture/07-security.md#rules).
+- Code reads every value of a bill. A model is asked only which field an unclear column holds, so a clear bill sends nothing, and an unclear one sends only headings, column kinds and comparisons between columns. Venu approved this on 2026-12-21. Finding names by pattern was tried first and missed many. Chat and letters send stored lines, totals and findings; see the [security rules](architecture/07-security.md#rules).
 - Commits use a GitHub no-reply address, because the repository is public.
 - The main app uses a hosted model; the fine-tuned model gets a separate demo.
 
