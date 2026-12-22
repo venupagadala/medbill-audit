@@ -1,0 +1,51 @@
+# The two services on Render's free plan (docs/RUNBOOK.md). The web app is on Vercel and the
+# database on Supabase. No secret is written here: "sync: false" is typed into Render when the
+# blueprint is first created, and "generateValue" is made there.
+#
+# Both start from the repository root, which holds data/samples/ and data/codeset/.
+# Choose the region nearest the database before creating the blueprint; it cannot change later.
+services:
+  - type: web
+    name: medbill-api
+    runtime: go
+    plan: free
+    region: oregon
+    # Deploy only commits whose checks passed.
+    autoDeployTrigger: checksPass
+    buildCommand: cd services/api && go build -trimpath -o ../../bin/api ./cmd/api
+    startCommand: ./bin/api
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: WEB_ORIGIN
+        sync: false
+      - key: AI_URL
+        sync: false
+      - key: SWEEP_SECRET
+        generateValue: true
+      - key: AI_WAKE_SECRET
+        fromService:
+          type: web
+          name: medbill-ai
+          envVarKey: AI_WAKE_SECRET
+
+  - type: web
+    name: medbill-ai
+    runtime: python
+    plan: free
+    region: oregon
+    autoDeployTrigger: checksPass
+    buildCommand: uv sync --locked --no-dev --package medbill-ai
+    startCommand: uv run --no-sync python -m medbill_ai.main
+    healthCheckPath: /healthz
+    envVars:
+      - key: UV_VERSION
+        value: "0.12.20"
+      - key: AI_DATABASE_URL
+        sync: false
+      - key: AI_WAKE_SECRET
+        generateValue: true
+      # Optional. Without it, columns that code cannot name stay unclear.
+      - key: GEMINI_API_KEY
+        sync: false

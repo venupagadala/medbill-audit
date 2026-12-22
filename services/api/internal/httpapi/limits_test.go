@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -119,5 +120,18 @@ func TestAVisitorsLimitEndsAfterAnHourAndOnlyAKeyedHashIsKept(t *testing.T) {
 	now = now.Add(time.Hour)
 	if _, ok := limiter.reserve(address); !ok || len(limiter.visitors) != 1 {
 		t.Fatalf("want the old visit forgotten, %d kept", len(limiter.visitors))
+	}
+}
+
+// Without the header all visitors share the proxy's address, which the owner must hear of.
+func TestAMissingCloudflareHeaderIsLogged(t *testing.T) {
+	a := limited(t, SessionLimits{PerVisitorHourly: 5, TotalDaily: 100, BehindCloudflare: true})
+	a.newSession("10.0.0.1:5000", "203.0.113.7")
+	if strings.Contains(a.logs.String(), "no client address header") {
+		t.Fatal("warned although the header was there")
+	}
+	a.newSession("10.0.0.1:5000", "")
+	if !strings.Contains(a.logs.String(), "no client address header") {
+		t.Fatalf("not warned: %s", a.logs)
 	}
 }

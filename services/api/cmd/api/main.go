@@ -204,7 +204,7 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		// The parser's message can quote the address, password included.
-		return nil, errors.New("DATABASE_URL is not a valid connection string")
+		return nil, errors.New("DATABASE_URL is not a valid connection string, or its sslrootcert file cannot be read")
 	}
 	config.MaxConns = maxDBConns
 	// Set with a statement: a session pooler keeps it for the connection, but may

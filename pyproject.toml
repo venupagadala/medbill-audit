@@ -16,11 +16,13 @@ per-file-ignores = { "**/tests/**" = ["S101"] }
 [tool.mypy]
 strict = true
 python_version = "3.13"
+mypy_path = "scripts"
 
 [[tool.mypy.overrides]]
-module = ["reportlab.*", "pdfplumber.*", "pypdfium2.*"]
+module = ["reportlab.*", "pdfplumber.*", "pypdfium2.*", "yaml"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["data/tests", "services/ai/tests"]
+testpaths = ["data/tests", "services/ai/tests", "scripts/tests"]
+pythonpath = ["scripts"]
 addopts = "--import-mode=importlib"

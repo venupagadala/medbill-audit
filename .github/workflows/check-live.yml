@@ -1,0 +1,36 @@
+name: check live
+# Runs scripts/check_live.py against the live site once the checks on main have passed,
+# which is also when the hosts deploy, and waits for the new version. Does nothing until
+# the repository variables WEB_URL, API_URL and AI_URL are set (docs/RUNBOOK.md).
+on:
+  workflow_run:
+    workflows: [verify]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-live
+  cancel-in-progress: true
+jobs:
+  check-live:
+    if: >-
+      vars.WEB_URL != '' && vars.API_URL != '' && vars.AI_URL != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Check the live site
+        env:
+          WEB_URL: ${{ vars.WEB_URL }}
+          API_URL: ${{ vars.API_URL }}
+          AI_URL: ${{ vars.AI_URL }}
+          # A run by hand checks whatever is live, for example after undoing a deployment.
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: python3 scripts/check_live.py

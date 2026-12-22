@@ -87,25 +87,26 @@ func (l *visitorLimiter) reserve(address netip.Addr) (release func(), ok bool) {
 	}, true
 }
 
-// visitorAddress is whom a request is counted against. A request without a usable
-// Cloudflare header is counted against the proxy it came from, which all such
-// requests share. One IPv6 network counts as one visitor.
-func visitorAddress(r *http.Request, behindCloudflare bool) netip.Addr {
-	var address netip.Addr
-	var err error
+// visitorAddress is whom a request is counted against, and whether Cloudflare
+// named them. A request without a usable header is counted against the proxy it
+// came from, which all such requests share. No header that a caller can write is
+// read. One IPv6 network counts as one visitor.
+func visitorAddress(r *http.Request, behindCloudflare bool) (address netip.Addr, named bool) {
 	if behindCloudflare {
+		var err error
 		address, err = netip.ParseAddr(r.Header.Get("CF-Connecting-IP"))
+		named = err == nil
 	}
-	if !behindCloudflare || err != nil {
+	if !named {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		address, _ = netip.ParseAddr(host)
 	}
 	address = address.Unmap()
 	if address.Is6() {
 		prefix, _ := address.Prefix(64)
-		return prefix.Addr()
+		return prefix.Addr(), named
 	}
-	return address
+	return address, named
 }
 
 // insertSession saves a new session and reports false once the day's total is reached.

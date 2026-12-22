@@ -50,7 +50,7 @@ verify-api:
 
 verify-python:
 	uv run ruff check . && uv run ruff format --check .
-	uv run mypy contracts/python/src data/src data/tests services/ai/src services/ai/tests
+	uv run mypy contracts/python/src data/src data/tests services/ai/src services/ai/tests scripts
 	uv run pytest -q
 
 verify-web:

@@ -68,8 +68,12 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request) {
 
 	release := func() {}
 	if s.visitors != nil {
+		address, named := visitorAddress(r, s.Sessions.BehindCloudflare)
+		if s.Sessions.BehindCloudflare && !named {
+			s.Log.Warn("no client address header")
+		}
 		var ok bool
-		if release, ok = s.visitors.reserve(visitorAddress(r, s.Sessions.BehindCloudflare)); !ok {
+		if release, ok = s.visitors.reserve(address); !ok {
 			writeSessionLimit(w)
 			return
 		}
