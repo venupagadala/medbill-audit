@@ -7,7 +7,9 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 ## Rules
 
 1. **Collect less.** Patient name, address, birth date and member number are never extracted, stored or logged. The contract has no fields for them.
-2. **Mask before sending.** Personal details are removed from the text before any model call. The model receives only what extraction needs.
+2. **Send only what is needed** to a model:
+   - **Reading a document:** only the charge table and totals, with personal details masked inside them. The provider, plan, account number, claim number and statement date are read locally from their labels. Every other line stays in the service. If a table seems to be there but cannot be recognised, nothing is sent and the case fails with a clear reason. A bill with no charge table is reported as not itemized.
+   - **Chat and letters:** the stored lines, totals and findings, which hold no patient identity, and the user's own question with personal details masked. Account and claim numbers are filled into letters by code and never sent.
 3. **Deny by default.** Every route needs a session unless the contract says otherwise, and every query is limited to that session.
 4. **Treat documents and model output as untrusted.** Neither can choose a tool, approve a letter or produce HTML.
 5. **A person approves.** Only the user can approve a letter, and only its exact text.
