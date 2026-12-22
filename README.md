@@ -41,7 +41,7 @@ See [users and scope](docs/architecture/01-scope.md) for the reasons and the ful
 
 ## Principles
 
-- AI reads the documents; ordinary, tested code does the math and applies the rules.
+- Ordinary, tested code reads the values, does the math and applies the rules. AI helps where code falls short: unfamiliar table headings, questions and letters.
 - Every finding points to its evidence on the bill.
 - Findings are "possible errors", never certainties. The app says when it is not sure.
 - Nothing is sent without the user's approval.
@@ -85,11 +85,12 @@ Build synthetic bills with known, planted errors, and keep the test set separate
 - extraction accuracy for each field
 - planted errors caught, and false alarms
 - time and cost per bill
-- the fine-tuned model against the untuned model and a hosted model
+- the fine-tuned model against the untuned model and a hosted model, on table columns that code cannot identify
+- the whole pipeline with and without a model
 
 Portfolio summary, to fill in with measured results only:
 
-> Built a full-stack AI app that audits medical bills and drafts disputes; fine-tuned an extraction model to X% accuracy and caught Y% of planted errors on a 100-bill benchmark.
+> Built a full-stack AI app that audits medical bills and drafts disputes; fine-tuned a model that understands unfamiliar bill tables to X% accuracy and caught Y% of planted errors on a 100-bill benchmark.
 
 ## Risks
 
