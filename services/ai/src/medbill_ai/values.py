@@ -84,13 +84,13 @@ def amounts(text: str) -> list[re.Match[str]]:
     return [found for found in MONEY.finditer(DATE.sub(" ; ", text)) if _MARKED.search(found[0])]
 
 
-_CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):(\d\d)(?:[ ]?([ap])\.?m\b\.?)?(?![\d:])", re.IGNORECASE)
+CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):(\d\d)(?:[ ]?([ap])\.?m\b\.?)?(?![\d:])", re.IGNORECASE)
 _DIGITS = re.compile(r"(?<![\w.,:$/-])([01]\d|2[0-3])([0-5]\d)(?![\w.,:/-])")
 
 
 def _clock_of(found: re.Match[str]) -> str | None:
     hour, minute = int(found[1]), int(found[2])
-    half = (found.re is _CLOCK and found[3] or "").lower()
+    half = (found.re is CLOCK and found[3] or "").lower()
     if half:
         if not 1 <= hour <= 12:
             return None
@@ -101,14 +101,14 @@ def _clock_of(found: re.Match[str]) -> str | None:
 def clock(value: str) -> str | None:
     """`HH:MM` for a value that is one time and nothing else."""
     text = value.strip()
-    found = _CLOCK.fullmatch(text) or _DIGITS.fullmatch(text)
+    found = CLOCK.fullmatch(text) or _DIGITS.fullmatch(text)
     return _clock_of(found) if found else None
 
 
 def times(text: str) -> list[str]:
     """Every time printed in the text, including four digits such as 0605."""
     rest = DATE.sub(" ; ", text)
-    found = [*_CLOCK.finditer(rest), *_DIGITS.finditer(rest)]
+    found = [*CLOCK.finditer(rest), *_DIGITS.finditer(rest)]
     return [parsed for match in found if (parsed := _clock_of(match))]
 
 

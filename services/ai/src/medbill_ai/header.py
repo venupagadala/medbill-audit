@@ -25,12 +25,14 @@ def _labels(**groups: str) -> re.Pattern[str]:
 # `first` names the value outright; `second` is used only when there is no `first`.
 _ACCOUNT = _labels(
     first=rf"(?:account|acct\.?|a/c){_NUMBER}?",
-    second=rf"(?:visit|encounter|invoice|file|reference|statement){_NUMBER}|reference|please quote",
+    second=rf"(?:visit|encounter|invoice|file|reference|statement|bill|case){_NUMBER}"
+    r"|(?:visit|encounter|invoice|file|reference|case)(?=[ \t]*[:#])|reference|please quote",
 )
 _CLAIM = _labels(first=rf"claim{_NUMBER}?", second=rf"(?:determination|reference){_NUMBER}?")
 _STATEMENT_DATE = _labels(
     first=r"(?:statement|bill|billing|invoice)[ \t]date|date of (?:statement|bill)",
-    second=r"date printed|printed|prepared|sent on|issued|as of|run date|written|sent",
+    second=r"date printed|print date|printed|prepared|sent on|issued|issue date|date of issue"
+    r"|as of|run date|report date|dated|written|sent",
 )
 _PROVIDER = _labels(first=r"provider[ \t]*:|facility[ \t]*:|billed by")
 _PLAN = _labels(first=r"(?:health |insurance )?plan(?: name)?[ \t]*:|insurer[ \t]*:")
