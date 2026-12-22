@@ -5,7 +5,7 @@ import pytest
 from check_builders import bill, line, unread
 from medbill_ai import codeset, score
 from medbill_ai.audit import RULES_VERSION, run_checks
-from medbill_contracts.models import Bill, CheckName, Eob
+from medbill_contracts.models import Bill, CheckName, Eob, UnclearField
 from medbill_data.generate import generate
 from medbill_data.layouts import SPLITS
 
@@ -107,3 +107,14 @@ def test_flagging_a_valid_case_is_counted_and_fails_the_command(tmp_path: Path) 
     assert totals["high_price"]["must_not_flag_hit"] > 0
     assert not totals["high_price"]["missed"] + totals["high_price"]["false_alarms"]
     assert score.main([str(tmp_path / "test")]) == 1
+
+
+def test_line_charges_that_miss_their_total_leave_no_check_completed() -> None:
+    unclear = [UnclearField(path="/bill/totals/chargesCents", value="99000", reason="x")]
+    result = run_checks(bill(line(1)), None, unclear, rows_omitted=False)
+    assert [run.status.value for run in result.checks] == [
+        "partial",
+        "not_run",
+        "partial",
+        "partial",
+    ]

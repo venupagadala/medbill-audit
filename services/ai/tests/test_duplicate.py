@@ -95,3 +95,18 @@ def test_an_unread_value_that_is_not_compared_keeps_the_match() -> None:
     unclear = [UnclearField(path="/bill/lines/0/description", reason="unreadable")]
     run, findings = check_duplicates([line(1, description=None), line(2)], unclear)
     assert run.status == "completed" and len(findings) == 1
+
+
+@pytest.mark.parametrize("field", ["units", "serviceTime", "serviceDate"])
+def test_an_unreadable_credit_leaves_a_duplicate_unsure(field: str) -> None:
+    credit = line(3, chargeCents=-14000, **{field: None})
+    unclear = [UnclearField(path=f"/bill/lines/2/{field}", reason="unreadable")]
+    run, findings = check_duplicates([line(1), line(2), credit], unclear)
+    assert run.status == "partial"
+    assert [f.confidence for f in findings] == ["low"]
+    assert "credit that could not be read" in findings[0].explanation
+
+
+def test_an_unreadable_credit_for_another_code_changes_nothing() -> None:
+    credit = line(3, code="DEMO-302", chargeCents=-14000, units=None)
+    assert found(line(1), line(2), credit) == [(["bill-1", "bill-2"], "high", 14000)]

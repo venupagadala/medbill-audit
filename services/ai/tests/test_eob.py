@@ -222,3 +222,15 @@ def test_a_date_that_nets_to_nothing_does_not_count_as_agreeing() -> None:
         line(3, serviceDate="2026-10-15", chargeCents=-900),
     )
     assert judged(a_bill, eob(eob_line(1, billedCents=999))) == ("not_run", [])
+
+
+@pytest.mark.parametrize("name", ["allowedCents", "planPaidCents", "patientOwesCents"])
+def test_an_amount_that_was_read_and_doubted_is_never_high_confidence(name: str) -> None:
+    statement = eob(eob_line(1, **{name: 99000}))
+    result = judged(bill(line(1)), statement, unread(f"/eob/lines/0/{name}"))
+    assert result == ("completed", [("medium", 2000)])
+
+
+def test_an_amount_that_is_not_printed_does_not_lower_the_confidence() -> None:
+    result = judged(bill(line(1)), eob(eob_line(1)), unread("/eob/lines/0/allowedCents"))
+    assert result == ("completed", [("high", 2000)])

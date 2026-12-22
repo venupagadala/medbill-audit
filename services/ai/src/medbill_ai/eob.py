@@ -30,6 +30,7 @@ from medbill_ai.lines import (
 Service = tuple[date, int, str | None]  # Date, amount billed and description.
 
 
+_OTHER_AMOUNTS = {"allowedCents", "planPaidCents", "patientOwesCents"}
 COMPANY_ENDINGS = {"inc", "incorporated", "llc", "ltd", "corp", "pllc"}
 
 
@@ -133,6 +134,13 @@ def check_eob(
         state = "could not be read" if "/eob/patientOwesCents" in paths else "is missing"
         return not_run(f"The amount you owe on the insurance statement {state}")
 
+    # An amount that was read and then doubted means columns may have been mistaken.
+    names_by_id = unread_values([line.id for line in eob.lines], unclear, "eob")
+    doubted = any(
+        getattr(line, name, None) is not None
+        for line in eob.lines
+        for name in names_by_id.get(line.id, set()) & _OTHER_AMOUNTS
+    )
     reasons = []
     caveat = ""
     if not same:
@@ -145,7 +153,7 @@ def check_eob(
             reasons.append("The insurance statement may name a different provider")
             caveat += " The statement may name a different provider."
     # A line without a description never confirms a match.
-    elif other_provider or _shared([s for s in charged if s[2]], covered, 3) < paired:
+    elif doubted or other_provider or _shared([s for s in charged if s[2]], covered, 3) < paired:
         confidence = Confidence.medium
     else:
         confidence = Confidence.high
