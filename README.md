@@ -141,7 +141,7 @@ make dev-web
 
 After changing `contracts/openapi.yaml`, a sample's `source.json`, or how bills are read or checked, run `make generate`. The last one updates each sample's `results.json`.
 
-Cases made from the samples use those saved results. `make dev-ai`, which needs `GEMINI_API_KEY`, is only for bills without them.
+Cases made from the samples use those saved results. `make dev-ai` is only for bills without them. It needs no key: with `GEMINI_API_KEY` set, it may also ask a model about table columns that code cannot name.
 
 | Folder | Contents |
 |---|---|

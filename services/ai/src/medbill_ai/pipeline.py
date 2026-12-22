@@ -20,14 +20,12 @@ from medbill_contracts.models import (
 )
 
 from medbill_ai.audit import run_checks
-from medbill_ai.extract import BILL_SCHEMA, EOB_SCHEMA, INSTRUCTIONS, extract_bill, extract_eob
+from medbill_ai.extract import INSTRUCTIONS, SCHEMA, extract_bill, extract_eob
 from medbill_ai.pdf import DocumentError
-from medbill_ai.provider import Provider, ProviderError
+from medbill_ai.provider import Provider
 
 PIPELINE_VERSION = "1"  # Change it whenever reading a document could give a different result.
-PROMPT_VERSION = hashlib.sha256(
-    json.dumps([INSTRUCTIONS, BILL_SCHEMA, EOB_SCHEMA]).encode()
-).hexdigest()[:12]
+PROMPT_VERSION = hashlib.sha256(json.dumps([INSTRUCTIONS, SCHEMA]).encode()).hexdigest()[:12]
 
 OMITTED_BILL_ROW = "/bill/lines/-"
 # Whole rows, or a whole statement: no value that a user could confirm. The checks report them.
@@ -44,6 +42,7 @@ class Reading:
 
     data: Bill | Eob
     unclear: list[UnclearField]
+    model_used: bool = False
 
 
 Readings = Mapping[DocumentKind, Reading]
@@ -65,33 +64,31 @@ def read_all(
     return readings
 
 
-def read_document(kind: DocumentKind, pdf: bytes, provider: Provider) -> Reading:
+def read_document(kind: DocumentKind, pdf: bytes, provider: Provider | None) -> Reading:
+    """Without a provider, what only a model could settle stays unclear."""
     return _read_bill(pdf, provider) if kind is DocumentKind.bill else _read_eob(pdf, provider)
 
 
-def _read_bill(pdf: bytes, provider: Provider) -> Reading:
+def _read_bill(pdf: bytes, provider: Provider | None) -> Reading:
     try:
         result = extract_bill(pdf, provider)
     except DocumentError as error:
         raise CaseFailed(str(error)) from None
     if not result.itemized:
-        return Reading(result.bill or Bill(lines=[], totals=BillTotals()), result.unclear)
+        bill = result.bill or Bill(lines=[], totals=BillTotals())
+        return Reading(bill, result.unclear, result.model_used)
     if result.bill is None or not result.bill.lines:
         raise CaseFailed("We could not make out the table of charges in this bill.")
-    return Reading(result.bill, result.unclear)
+    return Reading(result.bill, result.unclear, result.model_used)
 
 
-def _read_eob(pdf: bytes, provider: Provider) -> Reading:
+def _read_eob(pdf: bytes, provider: Provider | None) -> Reading:
     """A statement that cannot be read does not stop the bill from being checked."""
     try:
         result = extract_eob(pdf, provider)
     except DocumentError as error:
         return unread_statement(str(error))
-    except ProviderError as error:
-        if error.temporary:
-            raise
-        return unread_statement("The reading service gave no usable answer")
-    return Reading(result.eob or Eob(lines=[]), result.unclear)
+    return Reading(result.eob or Eob(lines=[]), result.unclear, result.model_used)
 
 
 def unread_statement(reason: str) -> Reading:
@@ -115,6 +112,7 @@ def status_after_reading(readings: Readings) -> CaseStatus:
 
 
 def check(readings: Readings) -> AuditResult:
+    """The only place that runs the checks. `audit.RULES_VERSION` is saved with the result."""
     bill = readings[DocumentKind.bill].data
     statement = readings.get(DocumentKind.eob)
     eob = statement.data if statement and not is_unreadable(statement) else None

@@ -476,9 +476,9 @@ func TestACaseFromASampleWithSavedResultsIsReadyAtOnce(t *testing.T) {
 		t.Fatalf("got %+v", list)
 	}
 	versions := `app.audits a JOIN app.extractions e USING (case_id) WHERE a.rules_version = $1 AND
-		e.pipeline_version = $2 AND e.model_version = $3 AND e.prompt_version = $4`
+		e.pipeline_version = $2 AND e.model_version IS NULL AND e.prompt_version IS NULL`
 	r := a.results
-	if a.count(versions, r.RulesVersion, r.PipelineVersion, r.ModelVersion, r.PromptVersion) != 2 {
+	if a.count(versions, r.RulesVersion, r.PipelineVersion) != 2 {
 		t.Fatal("the versions were not saved")
 	}
 	a.waker.calls.Wait()

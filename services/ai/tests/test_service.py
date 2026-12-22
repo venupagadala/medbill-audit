@@ -1,4 +1,4 @@
-"""The real Go API, Python service and Postgres together, with a fake model."""
+"""The real Go API, Python service and Postgres together, without a model or with a fake one."""
 
 import json
 import os
@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from ai_fakes import UNSURE_BILL, UNSURE_EOB
 from database import ROOT, SAMPLES, Database, until
 from medbill_ai.jobs import Event, JobLost, connect
 from medbill_contracts.models import CaseStatus
@@ -59,6 +60,11 @@ class Services:
         # Without results saved in advance, so that each case needs the Python service.
         self.samples = folder / "samples"
         shutil.copytree(SAMPLES, self.samples, ignore=shutil.ignore_patterns("results.json"))
+        unsure = shutil.copytree(self.samples / "er-001", self.samples / "unsure")
+        meta = json.loads((unsure / "sample.json").read_text())
+        (unsure / "sample.json").write_text(json.dumps(meta | {"id": "unsure"}))
+        (unsure / "bill.pdf").write_bytes(UNSURE_BILL)
+        (unsure / "eob.pdf").write_bytes(UNSURE_EOB)
         self.log = folder / "log"
         self.api_port, self.ai_port = free_port(), free_port()
         self.running: list[subprocess.Popen[bytes]] = []
@@ -84,7 +90,12 @@ class Services:
         until(lambda: self.healthy(port))
         return process
 
-    def start_ai(self, **env: str) -> subprocess.Popen[bytes]:
+    def start_ai(self) -> subprocess.Popen[bytes]:
+        """The service as it is deployed, without a key."""
+        command = [sys.executable, "-m", "medbill_ai.main"]
+        return self.start(command, self.ai_port, AI_DATABASE_URL=self.db.url)
+
+    def start_ai_with_fake_model(self, **env: str) -> subprocess.Popen[bytes]:
         script = str(Path(__file__).with_name("fake_model_service.py"))
         return self.start(
             [sys.executable, script], self.ai_port, AI_DATABASE_URL=self.db.url, **env
@@ -110,10 +121,10 @@ class Services:
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read())
 
-    def new_case(self) -> str:
+    def new_case(self, sample: str = "er-001") -> str:
         _, session = self.call("POST", "/v1/sessions")
         self.token = session["token"]
-        status, case = self.call("POST", "/v1/cases", {"sampleId": "er-001"})
+        status, case = self.call("POST", "/v1/cases", {"sampleId": sample})
         assert (status, case["status"]) == (201, "queued")
         return f"/v1/cases/{case['id']}"
 
@@ -124,7 +135,8 @@ class Services:
         return counts
 
     def wait_until_ready(self, path: str) -> Any:
-        until(lambda: self.call("GET", path)[1]["case"]["status"] in ("ready", "failed"))
+        ended = ("ready", "needs_review", "failed")
+        until(lambda: self.call("GET", path)[1]["case"]["status"] in ended)
         return self.call("GET", path)[1]
 
 
@@ -151,32 +163,44 @@ def test_from_creating_a_case_to_reading_its_findings(services: Services) -> Non
     assert len(events) == 5
 
     log = services.log.read_text()
-    assert "outcome=done" in log
+    assert "outcome=done" in log and "no model is set" in log
     for text in (services.token, WAKE_SECRET, "password", "Example Valley", "DEMO-"):
         assert text not in log
 
 
-def test_a_failed_case_can_be_retried(services: Services) -> None:
-    services.start_ai(MODEL_DAILY_CALLS="1")
-    path = services.new_case()
-    case = services.wait_until_ready(path)["case"]
-    assert (case["status"], "tomorrow" in case["failureReason"]) == ("failed", True)
+def test_without_a_key_unclear_columns_are_left_to_the_user(services: Services) -> None:
+    services.start_ai()
+    detail = services.wait_until_ready(services.new_case("unsure"))
+    assert detail["case"]["status"] == "needs_review"
+    unclear = [field["path"] for field in detail["unclearFields"]]
+    assert "/bill/lines/0/chargeCents" in unclear and "/eob/lines/0/patientOwesCents" in unclear
 
-    services.db.run("DELETE FROM app.model_calls")  # The next day.
+
+def test_a_failed_case_can_be_retried(services: Services) -> None:
+    path = services.new_case()
+    # A worker that stopped three times.
+    services.db.run(
+        "UPDATE app.jobs SET status = 'running', attempts = 3, lease_expires_at = now()"
+    )
+    assert services.sweep()["failed"] == 1
+    case = services.wait_until_ready(path)["case"]
+    assert (case["status"], bool(case["failureReason"])) == ("failed", True)
+
+    services.start_ai()
     status, case = services.call("POST", f"{path}/retry")
     assert (status, case["status"], "failureReason" in case) == (202, "queued", False)
     assert services.wait_until_ready(path)["case"]["status"] == "ready"
 
 
 def test_a_killed_service_loses_nothing(services: Services) -> None:
-    ai = services.start_ai(STUCK_MODEL="1")
-    path = services.new_case()
+    ai = services.start_ai_with_fake_model(STUCK_MODEL="1")
+    path = services.new_case("unsure")
     until(lambda: services.db.all("SELECT FROM app.model_calls"))
     ai.kill()
     ai.wait()
 
     services.db.run("UPDATE app.jobs SET lease_expires_at = now()")  # Five minutes later.
-    services.start_ai()
+    services.start_ai_with_fake_model()
     assert services.sweep()["requeued"] == 1
     services.db.skip_delay()  # One minute later.
     services.sweep()

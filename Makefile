@@ -20,7 +20,7 @@ generate:
 	cd services/api && go tool oapi-codegen -config oapi-codegen.yaml ../../contracts/openapi.yaml
 	cd apps/web && pnpm exec openapi-typescript ../../contracts/openapi.yaml -o src/lib/api/schema.d.ts
 	uv run python -m medbill_data.render data/samples
-	uv run python -m medbill_ai.precompute data/samples services/ai/tests/responses
+	uv run python -m medbill_ai.precompute data/samples
 
 # Regenerates everything and fails if that changes a file.
 check-generated:
@@ -64,7 +64,7 @@ dev-api:
 		SWEEP_SECRET=local-sweep-secret-not-for-production \
 		go run ./cmd/api
 
-# Also needs GEMINI_API_KEY.
+# GEMINI_API_KEY is optional. Without it, columns that code cannot name stay unclear.
 dev-ai:
 	SAMPLES_DIR=data/samples AI_WAKE_SECRET=local-wake-secret-not-for-production \
 		uv run python -m medbill_ai.main

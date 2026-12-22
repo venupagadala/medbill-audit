@@ -1,8 +1,6 @@
 {
   "status": "ready",
   "pipelineVersion": "1",
-  "modelVersion": "written-by-hand",
-  "promptVersion": "20da72df2920",
   "rulesVersion": "1",
   "extractions": [
     {

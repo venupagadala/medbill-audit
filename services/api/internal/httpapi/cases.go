@@ -147,13 +147,13 @@ func (s *Server) CreateCase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, created)
 }
 
-// queueResults saves a sample's results as if a job had just produced them.
+// queueResults saves a sample's results as if a job had just produced them. No model
+// was used for them, so the model and prompt versions stay empty.
 func queueResults(batch *pgx.Batch, caseID contract.CaseId, saved *results) {
 	for _, e := range saved.Extractions {
 		batch.Queue(`INSERT INTO app.extractions
-			(case_id, kind, data, unclear_fields, pipeline_version, model_version, prompt_version)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			caseID, e.Kind, e.Data, e.UnclearFields, saved.PipelineVersion, saved.ModelVersion, saved.PromptVersion)
+			(case_id, kind, data, unclear_fields, pipeline_version) VALUES ($1, $2, $3, $4, $5)`,
+			caseID, e.Kind, e.Data, e.UnclearFields, saved.PipelineVersion)
 	}
 	if saved.Audit != nil {
 		batch.Queue(`INSERT INTO app.audits (case_id, data, rules_version) VALUES ($1, $2, $3)`,

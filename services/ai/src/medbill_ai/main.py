@@ -134,6 +134,7 @@ def _hash(text: str) -> bytes:
 
 def serve(settings: Settings, worker: Worker) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    worker.log_model()
     try:
         worker.check_database()
     except WrongRole:
@@ -146,12 +147,12 @@ def serve(settings: Settings, worker: Worker) -> None:
 def main() -> None:
     try:
         settings = Settings.from_env(os.environ)
-        provider = Gemini.from_env()
+        # Code reads most documents alone, so the service is useful without a model.
+        provider = Gemini.from_env() if os.environ.get("GEMINI_API_KEY", "").strip() else None
     except (SettingsError, ProviderError) as error:
         sys.exit(f"ai stopped: {error}")
-    worker = Worker(
-        settings.database_url, settings.samples, provider, provider.model, settings.daily_calls
-    )
+    model = provider.model if provider else None
+    worker = Worker(settings.database_url, settings.samples, provider, model, settings.daily_calls)
     serve(settings, worker)
 
 

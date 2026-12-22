@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from medbill_ai.main import (
     SettingsError,
     create_app,
 )
+from medbill_ai.worker import Worker
 
 SECRET = "test-wake-secret-0123456789abcdef"  # noqa: S105
 LOCAL = {
@@ -153,7 +155,7 @@ def test_hosted_settings_with_real_secrets_are_accepted() -> None:
     assert Settings.from_env({**LOCAL, **hosted}).wake_secret == SECRET
 
 
-@pytest.mark.parametrize("missing", ["AI_DATABASE_URL", "AI_WAKE_SECRET", "GEMINI_API_KEY"])
+@pytest.mark.parametrize("missing", ["AI_DATABASE_URL", "AI_WAKE_SECRET"])
 def test_the_service_does_not_start_without_its_settings(
     monkeypatch: pytest.MonkeyPatch, missing: str
 ) -> None:
@@ -163,6 +165,42 @@ def test_the_service_does_not_start_without_its_settings(
     monkeypatch.delenv(missing)
     with pytest.raises(SystemExit, match=missing):
         main.main()
+
+
+@pytest.mark.parametrize(
+    ("key", "logged"),
+    [
+        (None, "no model is set"),
+        ("", "no model is set"),
+        (" \n", "no model is set"),
+        ("test-key", "model set name=some-model"),
+    ],
+)
+def test_the_key_is_optional_and_the_log_says_whether_a_model_is_set(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, key: str | None, logged: str
+) -> None:
+    caplog.set_level(logging.INFO)
+    started: list[Any] = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: started.append(app))
+    monkeypatch.setattr(Worker, "check_database", lambda self: None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    environment = {**LOCAL, "GEMINI_MODEL": "some-model"}
+    if key is not None:
+        environment["GEMINI_API_KEY"] = key
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    main.main()
+    assert len(started) == 1
+    assert logged in caplog.text and "test-key" not in caplog.text
+
+
+def test_a_key_that_cannot_be_sent_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "serve", lambda *args: pytest.fail("The service started"))
+    for name, value in {**LOCAL, "GEMINI_API_KEY": "hunter\t2"}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit, match="API key") as stopped:
+        main.main()
+    assert "hunter" not in str(stopped.value)
 
 
 @pytest.mark.parametrize("file", ["Makefile", ".env.example", "scripts/local-ai-login.sql"])

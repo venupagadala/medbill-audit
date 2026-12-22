@@ -27,7 +27,8 @@ from medbill_ai.audit import RULES_VERSION
 from medbill_ai.pipeline import PIPELINE_VERSION, PROMPT_VERSION, Reading
 
 MAX_ATTEMPTS = 3  # The API's sweep gives up after the same number.
-# Longer than one document can take: a minute to parse it and a minute for the model.
+# Longer than one document can take: a minute to parse it, one for the model and, when the
+# model cannot be used, one to parse it again.
 LEASE = timedelta(minutes=5)
 STATEMENT_TIMEOUT = "10s"
 CONNECT_TIMEOUT_SECONDS = 15
@@ -200,32 +201,36 @@ class Queue:
         )
         return [Document(DocumentKind(kind), path, sha256) for kind, path, sha256 in rows]
 
-    def readings(self, job: Job, model: str | None = None) -> dict[DocumentKind, Reading]:
-        """What is saved for the case. With `model`, only what it read with this version."""
+    def readings(self, job: Job) -> dict[DocumentKind, Reading]:
+        """What is saved for the case, by any version and with the user's corrections."""
         rows = self._connection.execute(
-            """SELECT kind, data, unclear_fields FROM app.extractions
-            WHERE case_id = %(case)s AND (%(model)s::text IS NULL OR
-                (model_version = %(model)s AND pipeline_version = %(pipeline)s
-                    AND prompt_version = %(prompt)s))
-            ORDER BY kind""",
-            {
-                "case": job.case_id,
-                "model": model,
-                "pipeline": PIPELINE_VERSION,
-                "prompt": PROMPT_VERSION,
-            },
+            """SELECT kind, data, unclear_fields, model_version IS NOT NULL FROM app.extractions
+            WHERE case_id = %s ORDER BY kind""",
+            [job.case_id],
         )
         return {
             DocumentKind(kind): Reading(
                 Bill.model_validate(data) if kind == "bill" else Eob.model_validate(data),
                 [UnclearField.model_validate(field) for field in unclear],
+                model_used,
             )
-            for kind, data, unclear in rows
+            for kind, data, unclear, model_used in rows
         }
 
+    def reusable_readings(self, job: Job, model: str | None) -> dict[DocumentKind, Reading]:
+        """What this version saved, without a model or with this one."""
+        current = self._connection.execute(
+            """SELECT kind FROM app.extractions WHERE case_id = %s AND pipeline_version = %s
+                AND (model_version IS NULL OR (model_version = %s AND prompt_version = %s))""",
+            [job.case_id, PIPELINE_VERSION, model, PROMPT_VERSION],
+        ).fetchall()
+        kinds = {DocumentKind(kind) for (kind,) in current}
+        return {kind: saved for kind, saved in self.readings(job).items() if kind in kinds}
+
     def save_reading(
-        self, job: Job, kind: DocumentKind, reading: Reading, model: str, event: Event
+        self, job: Job, kind: DocumentKind, reading: Reading, model: str | None, event: Event
     ) -> None:
+        """`model` is None when no model was asked."""
         with self._writing(job):
             self._connection.execute(
                 """INSERT INTO app.extractions (case_id, kind, data, unclear_fields,
@@ -243,7 +248,7 @@ class Queue:
                     Jsonb([_json(field) for field in reading.unclear]),
                     PIPELINE_VERSION,
                     model,
-                    PROMPT_VERSION,
+                    PROMPT_VERSION if model else None,
                 ],
             )
             self._tell(job, event)

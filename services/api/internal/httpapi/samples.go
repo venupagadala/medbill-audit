@@ -25,8 +25,6 @@ type Sample struct {
 type results struct {
 	Status          contract.CaseStatus `json:"status"`
 	PipelineVersion string              `json:"pipelineVersion"`
-	ModelVersion    string              `json:"modelVersion"`
-	PromptVersion   string              `json:"promptVersion"`
 	RulesVersion    string              `json:"rulesVersion"`
 	Extractions     []struct {
 		Kind          contract.DocumentKind `json:"kind"`

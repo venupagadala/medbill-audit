@@ -5,9 +5,9 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from ai_fakes import SampleModel
+from ai_fakes import ColumnModel
+from medbill_ai.columns import TableText
 from medbill_ai.main import Settings, serve
-from medbill_ai.table import TableText
 from medbill_ai.worker import Worker
 
 
@@ -19,7 +19,7 @@ class StuckModel:
 
 if __name__ == "__main__":
     settings = Settings.from_env(os.environ)
-    model = StuckModel() if os.environ.get("STUCK_MODEL") else SampleModel()
+    model = StuckModel() if os.environ.get("STUCK_MODEL") else ColumnModel()
     worker = Worker(
         settings.database_url, settings.samples, model, "fake-model", settings.daily_calls
     )
