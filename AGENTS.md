@@ -37,7 +37,7 @@ Venu approved autonomy `L2` on 2026-12-21: push, open issues and pull requests, 
 
 ### Who does what
 
-Venu asked for the toolkit's roles on 2026-12-22. For a change that visitors can see, the `product-owner` writes or refines the issue, the `ux-engineer` posts a brief before the build, and the `qa-engineer` and `ux-engineer` test the finished screens. `require` in `.vsdlc/repo.json` enforces the two reports. For a new screen or a redesign, show Venu the mock-up before building. Every other change skips these roles, but never the review and the sign-off.
+Venu asked for the toolkit's roles on 2026-12-22. For a change that visitors can see, the `product-owner` writes or refines the issue, the `ux-engineer` posts a brief before the build, and the `qa-engineer` and `ux-engineer` test the finished screens. `require` in `.vsdlc/repo.json` enforces the two reports, but only when the pull request closes exactly one issue and that issue's Problem ends with the line "Changes what a user sees." Add that line to an older issue before starting it. For a new screen or a redesign, show Venu the mock-up before building. Every other change skips these roles, but never the review and the sign-off.
 
 ### Working in parallel
 
