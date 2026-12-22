@@ -14,6 +14,16 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 4. **Treat documents and model output as untrusted.** Neither can choose a tool, approve a letter or produce HTML.
 5. **A person approves.** Only the user can approve a letter, and only its exact text.
 
+## Known limits
+
+Acceptable only while every document is fictional:
+
+- A line of names without digits, printed over the columns where a heading would be, can be taken for a heading and sent to the model. Masking removes only the names it knows.
+- Patient details are recognised in English only, by their labels and their form. One that is not recognised can be stored in a description.
+- Text that is hidden under a shape, clipped or close to the colour of its background is read like any other.
+
+The full list is at the top of `services/ai/src/medbill_ai/table.py` and `pdf.py`.
+
 ## Threats and controls
 
 | Threat | Control | Built in |
