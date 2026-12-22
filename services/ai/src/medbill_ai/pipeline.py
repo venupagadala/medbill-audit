@@ -6,7 +6,7 @@ so the two cannot disagree.
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from medbill_contracts.models import (
@@ -22,7 +22,7 @@ from medbill_contracts.models import (
 from medbill_ai.audit import run_checks
 from medbill_ai.extract import BILL_SCHEMA, EOB_SCHEMA, INSTRUCTIONS, extract_bill, extract_eob
 from medbill_ai.pdf import DocumentError
-from medbill_ai.provider import Provider
+from medbill_ai.provider import Provider, ProviderError
 
 PIPELINE_VERSION = "1"  # Change it whenever reading a document could give a different result.
 PROMPT_VERSION = hashlib.sha256(
@@ -49,6 +49,22 @@ class Reading:
 Readings = Mapping[DocumentKind, Reading]
 
 
+def read_all(
+    kinds: Iterable[DocumentKind],
+    read: Callable[[DocumentKind], Reading],
+    saved: Readings | None = None,
+) -> dict[DocumentKind, Reading]:
+    """Read the documents that are not in `saved`. `kinds` starts with the bill."""
+    readings = dict(saved or {})
+    for kind in kinds:
+        bill = readings.get(DocumentKind.bill)
+        if bill and not is_itemized(bill):
+            break  # There is nothing to compare the statement with.
+        if kind not in readings:
+            readings[kind] = read(kind)
+    return readings
+
+
 def read_document(kind: DocumentKind, pdf: bytes, provider: Provider) -> Reading:
     return _read_bill(pdf, provider) if kind is DocumentKind.bill else _read_eob(pdf, provider)
 
@@ -66,12 +82,20 @@ def _read_bill(pdf: bytes, provider: Provider) -> Reading:
 
 
 def _read_eob(pdf: bytes, provider: Provider) -> Reading:
-    """An unreadable statement does not stop the bill from being checked."""
+    """A statement that cannot be read does not stop the bill from being checked."""
     try:
         result = extract_eob(pdf, provider)
     except DocumentError as error:
-        return Reading(Eob(lines=[]), [UnclearField(path="/eob", reason=str(error))])
+        return unread_statement(str(error))
+    except ProviderError as error:
+        if error.temporary:
+            raise
+        return unread_statement("The reading service gave no usable answer")
     return Reading(result.eob or Eob(lines=[]), result.unclear)
+
+
+def unread_statement(reason: str) -> Reading:
+    return Reading(Eob(lines=[]), [UnclearField(path="/eob", reason=reason)])
 
 
 def is_itemized(bill: Reading) -> bool:

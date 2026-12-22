@@ -33,12 +33,12 @@ def compute(sample: Path, replies: Path) -> dict[str, Any]:
     if source["promptVersion"] != pipeline.PROMPT_VERSION:
         raise ValueError(f"{meta.id}: the saved model replies are for another prompt")
 
-    readings: dict[DocumentKind, pipeline.Reading] = {}
-    for kind in [DocumentKind.bill, DocumentKind.eob] if meta.hasEob else [DocumentKind.bill]:
+    def read(kind: DocumentKind) -> pipeline.Reading:
         reply = SavedReply((replies / f"{meta.id}-{kind}.json").read_text())
-        pdf = (sample / f"{kind}.pdf").read_bytes()
-        readings[kind] = pipeline.read_document(kind, pdf, reply)
+        return pipeline.read_document(kind, (sample / f"{kind}.pdf").read_bytes(), reply)
 
+    kinds = [DocumentKind.bill, DocumentKind.eob] if meta.hasEob else [DocumentKind.bill]
+    readings = pipeline.read_all(kinds, read)
     status = pipeline.status_after_reading(readings)
     results: dict[str, Any] = {
         "status": status,

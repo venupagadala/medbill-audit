@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from ai_fakes import RESPONSES
+from ai_fakes import RESPONSES, SUMMARY
 from database import SAMPLES
 from medbill_ai import audit, pipeline
 from medbill_ai.precompute import compute
@@ -45,3 +45,12 @@ def test_an_unclear_sample_waits_for_the_user_and_has_no_audit(tmp_path: Path) -
     results = compute(SAMPLE, tmp_path)
     assert results["status"] == "needs_review"
     assert "audit" not in results
+
+
+def test_the_statement_of_a_bill_without_line_items_is_not_read(tmp_path: Path) -> None:
+    """The worker stops there too: test_a_bill_without_line_items_is_not_itemized."""
+    shutil.copytree(SAMPLE, tmp_path / "sample")
+    (tmp_path / "sample/bill.pdf").write_bytes(SUMMARY)
+    results = compute(tmp_path / "sample", RESPONSES)
+    assert results["status"] == "not_itemized"
+    assert [extraction["kind"] for extraction in results["extractions"]] == ["bill"]

@@ -51,6 +51,10 @@ class DocumentError(Exception):
         self.code = code
 
 
+class ReaderKilled(Exception):
+    """A signal ended the child, for example because memory ran out. The file may be fine."""
+
+
 @dataclass(frozen=True)
 class Word:
     text: str
@@ -75,7 +79,8 @@ def run_limited(module: str, data: bytes, timeout: float) -> Any:
     if len(data) > MAX_BYTES:
         raise DocumentError("file_too_large")
     try:
-        # An empty environment keeps the model key away from the parser.
+        # An empty environment keeps the parser from using our settings by accident. It is no
+        # barrier: on Linux, code running in the child could read this process's environment.
         child = subprocess.run(  # noqa: S603
             [sys.executable, "-I", "-m", module],
             input=data,
@@ -87,7 +92,9 @@ def run_limited(module: str, data: bytes, timeout: float) -> Any:
         )
     except subprocess.TimeoutExpired:
         raise DocumentError("too_slow") from None
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as error:
+        if error.returncode < 0:
+            raise ReaderKilled from None
         raise DocumentError("unreadable") from None
     result = json.loads(child.stdout)
     if "error" in result:

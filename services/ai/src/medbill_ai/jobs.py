@@ -44,7 +44,14 @@ class JobLost(Exception):
 
 
 class WrongRole(Exception):
-    """The database role can read sessions, so it is not the limited one."""
+    """The database role may do more than this service should."""
+
+
+_MAY_DO_TOO_MUCH = """SELECT
+    has_any_column_privilege('app.sessions', 'SELECT, REFERENCES') OR bool_or(
+        has_any_column_privilege(name, 'INSERT, UPDATE')
+        OR has_table_privilege(name, 'DELETE, TRUNCATE'))
+    FROM unnest(ARRAY['app.sessions', 'app.approvals', 'app.audit_log']) AS name"""
 
 
 @dataclass(frozen=True)
@@ -76,8 +83,7 @@ def connect(url: str) -> Iterator["Queue"]:
     ) as connection:
         # Set with a statement: a session pooler may not pass on a startup parameter.
         connection.execute("SELECT set_config('statement_timeout', %s, false)", [STATEMENT_TIMEOUT])
-        allowed = connection.execute("SELECT has_table_privilege('app.sessions', 'SELECT')")
-        if allowed.fetchone() != (False,):
+        if connection.execute(_MAY_DO_TOO_MUCH).fetchone() != (False,):
             raise WrongRole
         yield Queue(connection)
 
@@ -89,6 +95,11 @@ def _json(value: BaseModel) -> dict[str, Any]:
 class Queue:
     def __init__(self, connection: psycopg.Connection) -> None:
         self._connection = connection
+
+    @property
+    def closed(self) -> bool:
+        """Whether the connection was lost. A cancelled or deadlocked statement leaves it open."""
+        return self._connection.closed
 
     def claim(self) -> Job | None:
         row = self._connection.execute(

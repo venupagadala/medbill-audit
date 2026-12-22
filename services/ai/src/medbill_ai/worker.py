@@ -13,6 +13,7 @@ from medbill_contracts.models import AuditResult, CaseStatus, DocumentKind, Stat
 
 from medbill_ai import pipeline
 from medbill_ai.jobs import MAX_ATTEMPTS, Document, Event, Job, JobLost, Queue, connect
+from medbill_ai.pdf import ReaderKilled
 from medbill_ai.pipeline import CaseFailed, Reading
 from medbill_ai.provider import Provider, ProviderError
 from medbill_ai.table import TableText
@@ -36,6 +37,11 @@ TRY_LATER = Event("step", "This is taking longer than usual. We will try again i
 LIMIT_REACHED = "We have read as many bills as we can today. Please try again tomorrow."
 NO_USABLE_ANSWER = "We could not read this bill, because the reading service gave no usable answer."
 STILL_BUSY = "The reading service is not available right now. Please try again later."
+READER_KILLED = (
+    "Reading this bill was cut short before it finished. The file may be fine, "
+    "so please try again later."
+)
+NOT_STORABLE = "These documents hold characters that we cannot save."
 OUR_FAULT = "Something went wrong on our side. Please try again later."
 
 
@@ -125,11 +131,23 @@ class Worker:
         # A job that is due but held by another worker is still here. Do not spin on it.
         return None if seconds is None else max(seconds, 1)
 
+    def check_database(self) -> None:
+        """Say in the log whether the database can be used. Raises WrongRole."""
+        try:
+            with connect(self._database_url):
+                log.info("database ready")
+        except psycopg.Error as error:  # It may only be paused, so a later wake tries again.
+            log.error("database not usable error=%s", _name(error))
+
     def _run(self, queue: Queue, job: Job) -> None:
         try:
             outcome = self._attempt(queue, job)
         except JobLost:
             outcome = "lost"
+        except psycopg.OperationalError as error:  # Not even the failure could be saved.
+            if queue.closed:
+                raise
+            outcome = _name(error)  # The lease covers this job. The others can go on.
         log.info("job id=%s kind=%s attempt=%d outcome=%s", job.id, job.kind, job.attempt, outcome)
 
     def _attempt(self, queue: Queue, job: Job) -> str:
@@ -147,9 +165,17 @@ class Worker:
             else:
                 outcome = "model error"
                 queue.fail(job, NO_USABLE_ANSWER, outcome)
-        except (JobLost, psycopg.OperationalError):  # The second leaves nothing to write with.
+        except ReaderKilled:
+            outcome = "reader killed"
+            self._try_later(queue, job, READER_KILLED, outcome)
+        except psycopg.DataError as error:  # The same text would be refused again.
+            outcome = _name(error)
+            queue.fail(job, NOT_STORABLE, outcome)
+        except JobLost:
             raise
         except Exception as error:
+            if queue.closed:
+                raise
             outcome = _name(error)
             self._try_later(queue, job, OUR_FAULT, outcome)
         return outcome
@@ -178,19 +204,20 @@ class Worker:
         """Read each document that an earlier attempt did not."""
         queue.start_reading(job, READING)
         provider = _Limited(self._provider, queue, self._daily_limit)
-        readings = queue.readings(job, self._model)
-        for document in queue.documents(job):
-            if document.kind in readings:
-                continue
-            bill = readings.get(DocumentKind.bill)
-            if bill and not pipeline.is_itemized(bill):
-                break  # There is nothing to compare the statement with.
+        documents = {document.kind: document for document in queue.documents(job)}
+
+        def read(kind: DocumentKind) -> Reading:
             queue.renew(job)
-            reading = pipeline.read_document(document.kind, self._load(document), provider)
-            event = _read_event(document.kind, reading)
-            queue.save_reading(job, document.kind, reading, self._model, event)
-            readings[document.kind] = reading
-        return readings
+            try:
+                reading = pipeline.read_document(kind, self._load(documents[kind]), provider)
+            except ReaderKilled:
+                if kind is DocumentKind.bill or job.attempt < MAX_ATTEMPTS:
+                    raise
+                reading = pipeline.unread_statement("The statement could not be read")
+            queue.save_reading(job, kind, reading, self._model, _read_event(kind, reading))
+            return reading
+
+        return pipeline.read_all(documents, read, queue.readings(job, self._model))
 
     def _load(self, document: Document) -> bytes:
         path = (self._samples / document.path).resolve()

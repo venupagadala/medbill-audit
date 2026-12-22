@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import subprocess  # noqa: S404
 import uuid
 from collections.abc import Callable
 from functools import cache
@@ -11,10 +12,11 @@ from typing import Any
 
 import psycopg
 import pytest
-from ai_fakes import SampleModel, make_pdf, rows
+from ai_fakes import SUMMARY, SampleModel
 from database import SAMPLES, Database, until
 from medbill_ai import extract, worker
 from medbill_ai.audit import RULES_VERSION
+from medbill_ai.jobs import Queue
 from medbill_ai.pipeline import (
     PIPELINE_VERSION,
     PROMPT_VERSION,
@@ -26,6 +28,7 @@ from medbill_ai.provider import Provider, ProviderError
 from medbill_ai.table import prepare_pdf
 from medbill_ai.worker import Worker
 from medbill_contracts.models import Bill, DocumentKind, Eob, UnclearField
+from test_jobs import holding
 
 BUSY = ProviderError("busy", temporary=True)
 LIMIT = 100
@@ -59,9 +62,6 @@ def folder(tmp_path: Path, bill: bytes, eob: bytes | None = None) -> Path:
     if eob:
         (tmp_path / "er-001/eob.pdf").write_bytes(eob)
     return tmp_path
-
-
-SUMMARY = make_pdf(rows("Example Clinic", "Total charges $50.00", "Amount due $50.00"))
 
 
 def saved(db: Database, case: uuid.UUID, table: str) -> Any:
@@ -241,13 +241,7 @@ def test_a_permanent_model_error_fails_at_once(db: Database) -> None:
 
 
 def test_a_later_attempt_does_not_read_the_bill_again(db: Database) -> None:
-    class BusyForTheStatement(SampleModel):
-        def complete(self, *args: Any) -> str:
-            if self.asked == ["bill"]:
-                self.errors = [BUSY]
-            return super().complete(*args)
-
-    case, model = db.add_case(), BusyForTheStatement()
+    case, model = db.add_case(), FailingAtTheStatement(BUSY)
     make_worker(db, model).run_waiting()
     assert db.state(case) == ("extracting", "queued", 1)
     db.skip_delay()
@@ -307,6 +301,149 @@ def test_only_the_case_s_own_files_are_read(db: Database, path: str, content: by
     make_worker(db, model).run_waiting()
     assert model.asked == []
     assert db.state(case) == ("extracting", "queued", 1)
+
+
+def kill_readers(monkeypatch: pytest.MonkeyPatch, first: int, last: int) -> None:
+    """Kill the real PDF child as soon as it starts, from the first to the last one given."""
+    started = 0
+
+    class Killed(subprocess.Popen[bytes]):
+        def __init__(self, *args: Any, **options: Any) -> None:
+            nonlocal started
+            super().__init__(*args, **options)
+            started += 1
+            if first <= started <= last:
+                self.kill()
+
+    monkeypatch.setattr(extract, "prepare_pdf", prepare_pdf)
+    monkeypatch.setattr(subprocess, "Popen", Killed)
+
+
+@pytest.mark.parametrize("child", [1, 2], ids=["bill", "statement"])
+def test_a_killed_pdf_reader_is_tried_again(
+    db: Database, monkeypatch: pytest.MonkeyPatch, child: int
+) -> None:
+    kill_readers(monkeypatch, child, child)
+    case, work = db.add_case(), make_worker(db, SampleModel())
+    work.run_waiting()
+    assert db.state(case) == ("extracting", "queued", 1)
+    db.skip_delay()
+    work.run_waiting()
+    assert db.state(case) == ("ready", "done", 2)
+    assert "We read your insurance statement." in db.events(case)
+
+
+def test_a_bill_whose_reader_is_always_killed_fails_with_a_true_reason(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kill_readers(monkeypatch, 1, 3)
+    case, work = db.add_case(), make_worker(db, SampleModel())
+    for _ in range(3):
+        work.run_waiting()
+        db.skip_delay()
+    assert db.state(case) == ("failed", "failed", 3)
+    assert db.one("SELECT failure_reason FROM app.cases") == worker.READER_KILLED
+
+
+def test_a_statement_whose_reader_is_always_killed_is_left_out(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kill_readers(monkeypatch, 2, 4)  # The bill is read once, by the first child.
+    case, work = db.add_case(), make_worker(db, SampleModel())
+    for _ in range(3):
+        work.run_waiting()
+        db.skip_delay()
+    assert db.state(case) == ("ready", "done", 3)
+    assert worker.EOB_UNREADABLE.message in db.events(case)
+
+
+class FailingAtTheStatement(SampleModel):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def complete(self, *args: Any) -> str:
+        if self.asked == ["bill"]:
+            self.errors = [self.error]
+        return super().complete(*args)
+
+
+def test_a_permanent_model_error_on_the_statement_leaves_it_out(db: Database) -> None:
+    case = db.add_case()
+    make_worker(db, FailingAtTheStatement(ProviderError("Gemini returned HTTP 400"))).run_waiting()
+    assert db.state(case) == ("ready", "done", 1)
+    assert worker.EOB_UNREADABLE.message in db.events(case)
+    checks = {run["check"]: run for run in saved(db, case, "audits")["checks"]}
+    assert checks["eob_mismatch"]["status"] == "not_run"
+
+
+def test_a_cancelled_statement_does_not_hold_up_other_jobs(db: Database) -> None:
+    first, second = db.add_case(), db.add_case()
+    make_worker(db, SampleModel(psycopg.errors.QueryCanceled("MARKER"))).run_waiting()
+    assert db.state(first) == ("extracting", "queued", 1)
+    assert db.state(second) == ("ready", "done", 1)
+
+
+def test_a_failure_that_cannot_be_saved_does_not_hold_up_other_jobs(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = db.add_case(), db.add_case()
+
+    def deadlock(*args: object) -> None:
+        raise psycopg.errors.DeadlockDetected
+
+    monkeypatch.setattr(Queue, "put_back", deadlock)
+    make_worker(db, SampleModel(BUSY)).run_waiting()
+    assert db.state(first) == ("extracting", "running", 1)  # Left to the lease.
+    assert db.state(second) == ("ready", "done", 1)
+
+
+def test_text_that_postgres_cannot_store_fails_at_once(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(kind: DocumentKind, *args: object) -> Reading:
+        evidence = {"document": "bill", "page": 1, "box": {"x0": 0, "y0": 0, "x1": 1, "y1": 1}}
+        line = {"id": "bill-1", "description": "a\0b", "evidence": evidence}
+        return Reading(Bill.model_validate({"lines": [line], "totals": {}}), [])
+
+    monkeypatch.setattr("medbill_ai.pipeline.read_document", read)
+    case = db.add_case()
+    make_worker(db, SampleModel()).run_waiting()
+    assert db.state(case) == ("failed", "failed", 1)
+    assert db.one("SELECT failure_reason FROM app.cases") == worker.NOT_STORABLE
+
+
+def test_the_lease_is_renewed_for_each_document(db: Database) -> None:
+    left: list[float] = []
+
+    class Slow(SampleModel):
+        def complete(self, *args: Any) -> str:
+            left.append(
+                db.one("SELECT extract(epoch FROM lease_expires_at - now())::float FROM app.jobs")
+            )
+            db.run("UPDATE app.jobs SET lease_expires_at = now()")
+            return super().complete(*args)
+
+    db.add_case()
+    make_worker(db, Slow()).run_waiting()
+    assert len(left) == 2 and min(left) > 290
+
+
+def test_a_retry_by_the_user_tells_each_step_again(db: Database) -> None:
+    case = db.add_case()
+    make_worker(db, SampleModel(ProviderError("no"))).run_waiting()
+    # What the API does when the user asks to try again.
+    db.run("UPDATE app.cases SET status = 'queued', failure_reason = NULL")
+    db.run("INSERT INTO app.jobs (case_id, kind) VALUES (%s, 'extract')", case)
+    make_worker(db, SampleModel()).run_waiting()
+    events = db.events(case)
+    assert events[:3] == [worker.READING.message, worker.NO_USABLE_ANSWER, worker.READING.message]
+
+
+def test_a_job_another_worker_is_claiming_is_not_asked_for_in_a_tight_loop(db: Database) -> None:
+    db.add_case()
+    with holding(db, "SELECT FROM app.jobs FOR UPDATE"):
+        assert make_worker(db, SampleModel()).run_waiting() == 1
 
 
 class Crash(BaseException):
@@ -423,6 +560,28 @@ def test_a_job_put_back_is_picked_up_without_another_wake(
     monkeypatch.setattr(work, "run_waiting", run_and_skip_the_delay)
     work.wake()
     until(lambda: db.state(case) == ("ready", "done", 2))
+
+
+def test_a_wake_during_a_retry_delay_is_answered_at_once(db: Database) -> None:
+    first, work = db.add_case(), make_worker(db, SampleModel(BUSY))
+    work.wake()
+    until(lambda: db.state(first)[1] == "queued" and bool(work._changed._waiters))  # type: ignore[attr-defined]
+    second = db.add_case()
+    work.wake()
+    until(lambda: db.state(second)[0] == "ready", seconds=20)  # The delay is a minute.
+
+
+def test_the_log_says_whether_the_database_can_be_used(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    make_worker(db, SampleModel()).check_database()
+    assert "database ready" in caplog.text
+    work = make_worker(db, SampleModel())
+    work._database_url = "postgres://u:MARKER@127.0.0.1:1/none"
+    work.check_database()
+    assert "database not usable error=OperationalError" in caplog.text
+    assert "MARKER" not in caplog.text and "127.0.0.1" not in caplog.text
 
 
 def test_an_unreachable_database_ends_the_run_and_a_later_wake_works(

@@ -97,3 +97,6 @@ def charges(*items: tuple[str, ...], top: float = 200) -> list[Text]:
 
 
 ITEM = ("2026-10-14", "DEMO-301", "Chest image", "1", "$140.00")
+
+# A bill that lists no charges.
+SUMMARY = make_pdf(rows("Example Clinic", "Total charges $50.00", "Amount due $50.00"))

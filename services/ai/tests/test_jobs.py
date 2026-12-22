@@ -207,6 +207,24 @@ def test_the_service_refuses_the_owner_role(db: Database) -> None:
         pass
 
 
+@pytest.mark.parametrize(
+    "permission",
+    [
+        "SELECT (id) ON app.sessions",
+        "UPDATE (expires_at) ON app.sessions",
+        "DELETE ON app.sessions",
+        "INSERT (case_id) ON app.approvals",
+        "DELETE ON app.approvals",
+        "INSERT ON app.audit_log",
+        "UPDATE (action) ON app.audit_log",
+    ],
+)
+def test_the_service_refuses_a_role_that_may_do_too_much(db: Database, permission: str) -> None:
+    db.run(f"GRANT {permission} TO medbill_ai")
+    with pytest.raises(WrongRole), connect(db.url):
+        pass
+
+
 def test_the_service_connects_with_the_limited_role(db: Database, queue: Queue) -> None:
     user, superuser, member = queue._connection.execute(
         """SELECT current_user::text, rolsuper, pg_has_role(current_user, 'medbill_ai', 'MEMBER')
@@ -227,6 +245,32 @@ def test_model_calls_are_counted_per_day_up_to_the_limit(db: Database, queue: Qu
     db.run("INSERT INTO app.model_calls VALUES ((now() AT TIME ZONE 'UTC')::date - 1, 99)")
     assert [queue.count_model_call(2) for _ in range(4)] == [True, True, False, False]
     assert db.all("SELECT calls FROM app.model_calls ORDER BY day") == [(99,), (2,)]
+
+
+@pytest.mark.parametrize("zone", ["Etc/GMT-14", "Etc/GMT+12"])
+def test_the_day_is_the_same_in_every_time_zone(db: Database, queue: Queue, zone: str) -> None:
+    """At any moment, the date in at least one of these zones is not the UTC date."""
+    queue._connection.execute("SELECT set_config('TimeZone', %s, false)", [zone])
+    assert queue.count_model_call(1)
+    assert db.one("SELECT day = (now() AT TIME ZONE 'UTC')::date FROM app.model_calls")
+
+
+def test_the_oldest_job_is_claimed_first(db: Database, queue: Queue) -> None:
+    cases = [db.add_case() for _ in range(3)]
+    for age, case in enumerate(cases):
+        db.run(
+            "UPDATE app.jobs SET created_at = now() - make_interval(mins => %s) WHERE case_id = %s",
+            age,
+            case,
+        )
+    assert [claimed(queue).case_id for _ in cases] == cases[::-1]
+
+
+def test_reading_again_does_not_move_the_status_backwards(db: Database, queue: Queue) -> None:
+    case = db.add_case()
+    db.run("UPDATE app.cases SET status = 'checking'")
+    queue.start_reading(claimed(queue), EVENT)
+    assert db.state(case)[0] == "checking"
 
 
 def test_statements_have_a_time_limit(queue: Queue) -> None:
