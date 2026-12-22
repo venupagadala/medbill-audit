@@ -29,8 +29,8 @@ jobs:
         if: always()
         run: |
           uv export --all-packages --no-dev --no-emit-workspace --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
-          # GHSA-rr9w-vmjp-9cg9: Pillow has no fixed version yet (13.0.0 is the latest). Only the
-          # sample generator installs it, and nothing here uses ImageMath. Remove when it is fixed.
+          # GHSA-rr9w-vmjp-9cg9: Pillow has no fixed version yet (13.0.0 is the latest). The flaw is
+          # in ImageMath, which neither our code nor our PDF libraries use. Remove when it is fixed.
           uvx pip-audit@2.9.0 --require-hashes --disable-pip --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
             -r "$RUNNER_TEMP/requirements.txt"
       - name: Web
