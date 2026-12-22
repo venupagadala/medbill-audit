@@ -135,3 +135,29 @@ def test_reasons_tell_missing_from_unread() -> None:
 
 def test_an_unread_value_on_the_statement_is_not_one_on_the_bill() -> None:
     assert judged(line(1), unclear=unread("/eob/lines/0/code")) == ("completed", ["bill-1"], None)
+
+
+def test_a_discount_with_its_own_description_hides_nothing() -> None:
+    discount = credit(code=None, description="Self-pay discount", chargeCents=-500)
+    status, flagged, reason = judged(line(1), discount)
+    assert (status, flagged) == ("partial", ["bill-1"])
+    assert reason == "Could not match 1 credit with no code to a charge"
+
+
+def test_a_credit_with_no_code_holds_back_the_charge_it_describes() -> None:
+    same = credit(code=None, description=" chest  IMAGE ", chargeCents=-500)
+    status, flagged, reason = judged(line(1), same)
+    assert (status, flagged) == ("partial", []) and reason and UNAPPLIED in reason
+
+
+@pytest.mark.parametrize(
+    ("description", "paths"),
+    [(None, []), (None, ["description"]), ("Self-pay discount", ["description"])],
+)
+def test_a_credit_with_no_code_or_readable_description_holds_back_the_charge(
+    description: str | None, paths: list[str]
+) -> None:
+    unknown = credit(code=None, description=description, chargeCents=-500)
+    unclear = unread(*[f"/bill/lines/1/{name}" for name in paths])
+    status, flagged, reason = judged(line(1), unknown, unclear=unclear)
+    assert (status, flagged) == ("partial", []) and reason and UNAPPLIED in reason

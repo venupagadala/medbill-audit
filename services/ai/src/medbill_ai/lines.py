@@ -111,14 +111,21 @@ def may_be_credited(
 ) -> bool:
     """Whether one of the credits could belong to the charge: nothing known says otherwise."""
 
+    def known(line: BillLine, name: str) -> object:
+        value = None if name in unread.get(line.id, set()) else getattr(line, name)
+        return words(value) if name == "description" else value
+
     def differ(credit: BillLine, name: str) -> bool:
-        first, second = (
-            None if name in unread.get(line.id, set()) else getattr(line, name)
-            for line in (charge, credit)
-        )
+        first, second = known(charge, name), known(credit, name)
         return first is not None and second is not None and first != second
 
-    return any(not (differ(credit, "code") or differ(credit, "serviceDate")) for credit in credits)
+    def contradicts(credit: BillLine) -> bool:
+        # Where no code is printed, as on a discount, the description says what it is for.
+        uncoded = credit.code is None and "code" not in unread.get(credit.id, set())
+        names = ["code", "serviceDate", *(["description"] if uncoded else [])]
+        return any(differ(credit, name) for name in names)
+
+    return not all(contradicts(credit) for credit in credits)
 
 
 def skipped_reasons(unread: int, missing: int, values: str) -> list[str]:
@@ -131,13 +138,19 @@ def skipped_reasons(unread: int, missing: int, values: str) -> list[str]:
     return reasons
 
 
-def credit_reasons(unmatchable: set[str]) -> list[str]:
-    if not unmatchable:
-        return []
-    return [
-        f"Could not check {count(len(unmatchable), 'credit')}: "
-        "a value is missing or could not be read"
-    ]
+def credit_reasons(credits: Reversals) -> list[str]:
+    reasons = []
+    if credits.unmatchable:
+        reasons.append(
+            f"Could not check {count(len(credits.unmatchable), 'credit')}: "
+            "a value is missing or could not be read"
+        )
+    uncoded = sum(
+        line.code is None and line.id not in credits.unmatchable for line in credits.unapplied
+    )
+    if uncoded:
+        reasons.append(f"Could not match {count(uncoded, 'credit')} with no code to a charge")
+    return reasons
 
 
 def money(cents: int) -> str:

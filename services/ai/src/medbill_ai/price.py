@@ -77,7 +77,7 @@ def check_prices(
     if unpriced:
         reasons.append(f"Skipped {count(unpriced, 'line')} with no reference price")
     reasons += skipped_reasons(unreadable, missing, "code, units or amount")
-    reasons += credit_reasons(credits.unmatchable)
+    reasons += credit_reasons(credits)
     if held:
         reasons.append(
             f"Did not flag {count(held, 'high charge')} that a credit on the bill may belong to"

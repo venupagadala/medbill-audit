@@ -111,7 +111,7 @@ def check_conflicts(
                 findings.append(_finding(rule, day, main, included))
 
     reasons = skipped_reasons(unreadable, missing, "date, code or amount")
-    reasons += credit_reasons(credits.unmatchable)
+    reasons += credit_reasons(credits)
     if held:
         reasons.append(
             f"Did not flag {count(len(held), 'charge')} that a credit on the bill may belong to"

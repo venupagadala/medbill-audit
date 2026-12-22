@@ -160,3 +160,8 @@ def test_reasons_name_the_amount_and_tell_missing_from_unread() -> None:
     unreadable, _ = check_conflicts(lines, [rule("A", "B")], unclear)
     assert absent.reason == "The date, code or amount is missing on 1 line"
     assert unreadable.reason == "Could not read the date, code or amount of 1 line"
+
+
+def test_a_discount_with_its_own_description_does_not_hide_a_conflict() -> None:
+    lines = with_credit(code=None, description="Self-pay discount", chargeCents=-500)
+    assert judged(lines) == ("partial", FOUND[1])
