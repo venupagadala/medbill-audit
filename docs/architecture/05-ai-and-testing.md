@@ -1,14 +1,17 @@
 # 5. AI and testing
 
-**Status:** approved, 2026-12-21. Model and service limits checked 2026-12-21; items marked *unconfirmed* must be checked in the account itself.
+**Status:** approved, 2026-12-21. The model's part in extraction was narrowed the same day. Model and service limits checked 2026-12-21; items marked *unconfirmed* must be checked in the account itself.
 
 ## Extraction
 
 1. Read words and their positions from the PDF. Scanned pages go through OCR first.
-2. Number the lines, keep the table layout, and send only the charge table and totals to a model, with personal details masked. See [security](07-security.md#rules).
-3. The model returns JSON that **cites line or word numbers** for every field.
-4. Code turns those numbers into highlight boxes, then checks types, dates and totals.
-5. Values that fail a check go to the user for confirmation.
+2. Code splits the charge table into cells and works out what each column holds, from its heading and from its contents: dates, times, codes, whole numbers or amounts. Totals and header values are read from their labels.
+3. **If code recognises every column, no model is called.** Nothing leaves the service.
+4. If some columns are unclear, a model is asked once which field each one holds. It sees masked heading words and a few cells of the safe kinds above, never free text from an unrecognised column. Its answer is one field from a fixed list, or "unknown". Code checks the answer against every row. See [security](07-security.md#rules).
+5. Code reads every value from its cell, so each one has an exact position to highlight. The model never copies or writes a value.
+6. Anything still unclear goes to the user for confirmation.
+
+**Why the model does not copy the bill:** once the columns are known, code reads every value exactly, so a model could only add cost, delay and mistakes, and it would see more of the bill. What code cannot do well is understand headings that nobody listed, and real hospitals word them in many ways.
 
 **Why text and positions, rather than page images:** a digital PDF already contains exact positions, so the model does not have to guess where evidence is. It also needs less memory. Published results are mixed: a [benchmark on invoices and receipts](https://arxiv.org/html/2509.04469v1) found image input generally better. So this is the better fit for our limits, not proven to be more accurate. Image input is a stretch comparison.
 
@@ -16,7 +19,7 @@
 
 | Use | Choice | Notes |
 |---|---|---|
-| Hosted extraction and agent | Gemini Flash-Lite, behind a provider interface | [Supports](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) structured output and tool calls. Daily request limit *unconfirmed*. |
+| Hosted: unclear columns, chat and letters | Gemini Flash-Lite, behind a provider interface | [Supports](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) structured output and tool calls. Daily request limit *unconfirmed*. |
 | Second provider | Groq | Proves models can be swapped. Free-plan limits *unconfirmed*. |
 | Model to fine-tune | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B), text input, LoRA | Apache-2.0. [About 10 GB](https://unsloth.ai/docs/models/qwen3.5/fine-tune) for LoRA training, so it should fit a 16 GB T4. The 2B version is the fallback. |
 | Training | Kaggle, with Colab as backup | Kaggle offers about 30 GPU hours a week; session length *unconfirmed*. Save checkpoints often. |
@@ -42,9 +45,9 @@ We build our own generator because we need exact positions and planted errors wi
 
 | Set | Use | Rule |
 |---|---|---|
-| Training | Fine-tuning | Its own layouts |
+| Training | Fine-tuning | Its own layouts and heading wordings |
 | Validation | Choosing prompts and settings | Different layouts from training |
-| Test: 100 bills | Published results | Layouts used nowhere else; fixed before tuning starts |
+| Test: 100 bills | Published results | Layouts and heading wordings used nowhere else; fixed before tuning starts |
 | Outside test | Checks that results are not limited to our generator | [Claimseed](https://github.com/claimseed/claimseed): synthetic bills and EOBs made by others, documents CC0; no position data. Check it for licensed codes first, and do not commit it. |
 
 The test set must include **clean bills** and **valid repeats**, such as the same service at a different time. Without them, false alarms cannot be measured.
@@ -53,15 +56,16 @@ The test set must include **clean bills** and **valid repeats**, such as the sam
 
 | Level | Measures |
 |---|---|
+| Columns | Correct field for each unclear column, wrong answers against "unknown", and how often a model was needed |
 | Extraction | Exact match for each field, missed or invented lines, and correct evidence position |
 | Checks on perfect input | Whether the rules themselves are right |
 | Whole pipeline | Planted errors caught and false alarms, for each check |
 | Agent | Correct answers, supported amounts and resistance to planted instructions |
 | Operation | Time, tokens and cost per bill |
 
-Comparing the second and third rows shows whether a miss came from the rules or from extraction.
+Comparing checks on perfect input with the whole pipeline shows whether a miss came from the rules or from extraction.
 
-The untuned model, fine-tuned model and hosted model receive the same input and are scored by the same code. Digital and scanned bills are reported separately. With 100 bills, results include counts and confidence intervals, not only percentages.
+The untuned model, fine-tuned model and hosted model receive the same unclear columns and are scored by the same code, next to a baseline that uses code alone. If a trained model does not beat the baseline, that result is published too. Digital and scanned bills are reported separately. With 100 bills, results include counts and confidence intervals, not only percentages.
 
 ## Automated tests
 

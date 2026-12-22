@@ -85,11 +85,11 @@ Build synthetic bills with known, planted errors, and keep the test set separate
 - extraction accuracy for each field
 - planted errors caught, and false alarms
 - time and cost per bill
-- the fine-tuned model against the untuned model and a hosted model
+- the fine-tuned model against the untuned model, a hosted model and code alone, on table columns that code cannot identify
 
 Portfolio summary, to fill in with measured results only:
 
-> Built a full-stack AI app that audits medical bills and drafts disputes; fine-tuned an extraction model to X% accuracy and caught Y% of planted errors on a 100-bill benchmark.
+> Built a full-stack AI app that audits medical bills and drafts disputes; fine-tuned a model that understands unfamiliar bill tables to X% accuracy and caught Y% of planted errors on a 100-bill benchmark.
 
 ## Risks
 

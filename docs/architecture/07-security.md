@@ -8,7 +8,7 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 
 1. **Collect less.** Patient name, address, birth date and member number are never extracted, stored or logged. The contract has no fields for them.
 2. **Send only what is needed** to a model:
-   - **Reading a document:** only the charge table and totals, with personal details masked inside them. The provider, plan, account number, claim number and statement date are read locally from their labels. Every other line stays in the service. If a table seems to be there but cannot be recognised, nothing is sent and the case fails with a clear reason. A bill with no charge table is reported as not itemized.
+   - **Reading a document:** nothing, when code recognises every column of the charge table. Otherwise, only the table's masked heading words and a few cells that can hold nothing but a date, time, code, modifier, small whole number or amount. Free text from a column that is not recognised is never sent. All values, totals and header details are read locally. If a table seems to be there but cannot be recognised, nothing is sent and the case fails with a clear reason. A bill with no charge table is reported as not itemized.
    - **Chat and letters:** the stored lines, totals and findings, which hold no patient identity, and the user's own question with personal details masked. Account and claim numbers are filled into letters by code and never sent.
 3. **Deny by default.** Every route needs a session unless the contract says otherwise, and every query is limited to that session.
 4. **Treat documents and model output as untrusted.** Neither can choose a tool, approve a letter or produce HTML.
@@ -19,7 +19,7 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 | Threat | Control | Built in |
 |---|---|---|
 | One visitor reads another's case | Random session tokens, stored only as hashes; owner check in every query; returns "not found", never "forbidden" | Chunk 1B |
-| Personal details reach a model provider | Masking before the call, tested with fictional details; public demo has samples only | Chunk 1C |
+| Personal details reach a model provider | No call for a clear table; otherwise only headings and cells of safe kinds, tested with fictional details; public demo has samples only | Chunk 1C |
 | Personal details in logs | Logs hold IDs, timings and error types; a test checks for leaked text | Chunks 1B, 1C |
 | Instructions hidden in a bill | Fixed tools and limits; output checked against stored data; attack samples in the benchmark | Chunks 1C, 3A, 4A |
 | A harmful PDF | Size, page and time limits; no uploads in the public demo | Chunk 1C |
