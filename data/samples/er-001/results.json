@@ -1,7 +1,7 @@
 {
   "status": "ready",
   "pipelineVersion": "1",
-  "rulesVersion": "1",
+  "rulesVersion": "demo-1",
   "extractions": [
     {
       "kind": "bill",
@@ -443,18 +443,16 @@
       },
       {
         "check": "eob_mismatch",
-        "status": "not_run",
-        "reason": "This check is not available yet"
+        "status": "completed"
       },
       {
         "check": "high_price",
-        "status": "not_run",
-        "reason": "This check is not available yet"
+        "status": "partial",
+        "reason": "Skipped 1 line with no reference price"
       },
       {
         "check": "code_conflict",
-        "status": "not_run",
-        "reason": "This check is not available yet"
+        "status": "completed"
       }
     ],
     "findings": [
@@ -488,6 +486,93 @@
               "y0": 244.9,
               "x1": 574.0,
               "y1": 257.9
+            }
+          }
+        ]
+      },
+      {
+        "id": "eob_mismatch:total",
+        "check": "eob_mismatch",
+        "confidence": "high",
+        "title": "Possible overcharge compared with your insurance",
+        "explanation": "The bill asks you to pay $652.00, but your insurance statement says you owe $412.00. The difference of $240.00 may be an error.",
+        "lineIds": [],
+        "amountCents": 24000,
+        "evidence": [
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 338.0,
+              "y0": 382.9,
+              "x1": 574.0,
+              "y1": 395.9
+            }
+          },
+          {
+            "document": "eob",
+            "page": 1,
+            "box": {
+              "x0": 338.0,
+              "y0": 328.9,
+              "x1": 574.0,
+              "y1": 341.9
+            }
+          }
+        ]
+      },
+      {
+        "id": "high_price:bill-8",
+        "check": "high_price",
+        "confidence": "low",
+        "title": "Possible high price",
+        "explanation": "Code DEMO-401 is charged $1,260.00 for 1 unit. That is more than 3 times the reference price of $210.00. A high price is not proof of an error, but you can ask the hospital to explain it.",
+        "lineIds": [
+          "bill-8"
+        ],
+        "evidence": [
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 38.0,
+              "y0": 262.9,
+              "x1": 574.0,
+              "y1": 275.9
+            }
+          }
+        ]
+      },
+      {
+        "id": "code_conflict:bill-2+bill-3",
+        "check": "code_conflict",
+        "confidence": "medium",
+        "title": "Possible charge for something already included",
+        "explanation": "Codes DEMO-202 and DEMO-203 are both billed on 2026-10-14. The panel already includes the single test. So the $14.00 for code DEMO-203 may be an error.",
+        "lineIds": [
+          "bill-2",
+          "bill-3"
+        ],
+        "amountCents": 1400,
+        "evidence": [
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 38.0,
+              "y0": 154.9,
+              "x1": 574.0,
+              "y1": 167.9
+            }
+          },
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 38.0,
+              "y0": 172.9,
+              "x1": 574.0,
+              "y1": 185.9
             }
           }
         ]

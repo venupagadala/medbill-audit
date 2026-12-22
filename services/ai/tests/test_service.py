@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from ai_fakes import UNSURE_BILL, UNSURE_EOB
-from database import ROOT, SAMPLES, Database, until
+from database import ROOT, SAMPLES, Database, planted_errors, until
 from medbill_ai.jobs import Event, JobLost, connect
 from medbill_contracts.models import CaseStatus
 from test_jobs import claimed, holding, in_background
@@ -156,8 +156,7 @@ def test_from_creating_a_case_to_reading_its_findings(services: Services) -> Non
     assert detail["case"]["status"] == "ready"
     assert len(detail["bill"]["lines"]) == 10
     assert len(detail["audit"]["checks"]) == 4
-    found = [finding["lineIds"] for finding in detail["audit"]["findings"]]
-    assert ["bill-6", "bill-7"] in found
+    assert planted_errors(detail["audit"])
     events = services.call("GET", f"{path}/events")[1]["events"]
     assert [event["message"] for event in events][0] == "We are reading your documents."
     assert len(events) == 5

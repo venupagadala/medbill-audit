@@ -76,7 +76,7 @@ Digital and scanned bills are reported separately. With 100 bills, results inclu
 
 ## Automated tests
 
-- **Every change:** unit tests for the checks, contract tests, and extraction tests using saved model responses. No live model calls.
+- **Every change:** unit tests for the checks, contract tests, and extraction tests using a fake model. No live model calls.
 - **On request:** the full benchmark, with responses cached to stay inside daily limits.
 - **Every result file records:** code version, dataset version, model and prompt version.
 

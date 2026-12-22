@@ -467,7 +467,7 @@ func TestACaseFromASampleWithSavedResultsIsReadyAtOnce(t *testing.T) {
 	var detail contract.CaseDetail
 	a.expect(http.StatusOK, "GET", path, token, "", &detail)
 	if detail.Case.Status != "ready" || detail.Bill == nil || len(detail.Bill.Lines) != 10 || detail.Eob == nil ||
-		detail.Audit == nil || len(detail.Audit.Checks) != 4 || len(detail.Audit.Findings) == 0 {
+		detail.Audit == nil || len(detail.Audit.Checks) != 4 || len(detail.Audit.Findings) != 4 {
 		t.Fatalf("got %+v", detail)
 	}
 	var list struct{ Events []contract.CaseEvent }

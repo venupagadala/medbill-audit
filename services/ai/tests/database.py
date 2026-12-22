@@ -23,6 +23,18 @@ ROOT = Path(__file__).parents[3]
 SAMPLES = ROOT / "data/samples"
 
 
+def planted_errors(audit: Any) -> bool:
+    """Whether the findings are exactly the errors planted in er-001."""
+    expected = json.loads((SAMPLES / "er-001/expected.json").read_text())["findings"]
+    keys = ("check", "lineIds", "amountCents")
+
+    def sort(findings: Any) -> list[str]:
+        return sorted(json.dumps([finding.get(key) for key in keys]) for finding in findings)
+
+    assert len(expected) == 4
+    return sort(audit["findings"]) == sort(expected)
+
+
 def _address(variable: str, **changes: str) -> str:
     url = os.environ.get(variable)
     if not url:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from ai_fakes import SUMMARY, UNSURE_BILL
-from database import SAMPLES
+from database import SAMPLES, planted_errors
 from medbill_ai import audit, pipeline
 from medbill_ai.precompute import compute
 from medbill_contracts.models import AuditResult, Bill, Eob
@@ -21,6 +21,7 @@ def test_the_committed_results_are_what_the_pipeline_gives() -> None:
     assert len(Bill.model_validate(bill["data"]).lines) == 10
     assert Eob.model_validate(eob["data"]).patientOwesCents
     assert len(AuditResult.model_validate(COMMITTED["audit"]).checks) == 4
+    assert planted_errors(COMMITTED["audit"])
 
 
 @pytest.mark.parametrize(

@@ -14,8 +14,18 @@ from typing import Any
 
 import psycopg
 import pytest
-from ai_fakes import SUMMARY, UNSURE_BILL, UNSURE_EOB, ColumnModel, make_pdf, rows
-from database import SAMPLES, Database, until
+from ai_fakes import (
+    ITEM,
+    SUMMARY,
+    UNSURE_BILL,
+    UNSURE_EOB,
+    ColumnModel,
+    charges,
+    line,
+    make_pdf,
+    rows,
+)
+from database import SAMPLES, Database, planted_errors, until
 from medbill_ai import extract, pipeline, worker
 from medbill_ai.audit import RULES_VERSION
 from medbill_ai.jobs import Queue
@@ -98,7 +108,7 @@ def test_an_extract_job_goes_from_documents_to_findings(db: Database) -> None:
         "code_conflict",
     ]
     assert all(run["status"] == "completed" or run["reason"] for run in audit["checks"])
-    assert ["bill-6", "bill-7"] in [finding["lineIds"] for finding in audit["findings"]]
+    assert planted_errors(audit)
     assert db.one("SELECT rules_version FROM app.audits") == RULES_VERSION
 
 
@@ -167,6 +177,48 @@ def test_left_out_rows_have_nothing_to_confirm_so_the_checks_report_them(path: s
     assert status_after_reading(readings) == "checking"
     duplicates = check(readings).checks[0]
     assert duplicates.status == ("partial" if in_bill else "completed")
+
+
+def bill_with(*extra: Any) -> bytes:
+    return make_pdf(
+        rows("Example Clinic", "Account number: SAMPLE-0002", "Statement date: 2026-10-20")
+        + charges(ITEM, ITEM)
+        + list(extra)
+        + line(310, "Total charges", "$280.00", at=(300, 450))
+        + line(328, "Amount due", "$280.00", at=(300, 450))
+    )
+
+
+@pytest.mark.parametrize(
+    ("bill", "status"),
+    [
+        (bill_with(), "completed"),
+        (bill_with((220, 264, "Adjustable brace"), (450, 264, "$35.00")), "partial"),
+    ],
+    ids=["every row read", "a row left out"],
+)
+def test_the_saved_checks_say_when_a_row_was_left_out(
+    db: Database, tmp_path: Path, bill: bytes, status: str
+) -> None:
+    def statuses() -> dict[str, str]:
+        checks = saved(db, case, "audits")["checks"]
+        return {run["check"]: run["status"] for run in checks}
+
+    samples = folder(tmp_path, bill)
+    case = db.add_case(samples)
+    make_worker(db, samples=samples).run_waiting()
+    assert db.state(case) == ("ready", "done", 1)
+    assert statuses() == {
+        "duplicate_charge": status,
+        "eob_mismatch": "not_run",
+        "high_price": status,
+        "code_conflict": status,
+    }
+    # A check job reads what was saved, and must say the same.
+    db.run("DELETE FROM app.audits")
+    db.run("INSERT INTO app.jobs (case_id, kind) VALUES (%s, 'check')", case)
+    make_worker(db, samples=samples).run_waiting()
+    assert statuses()["duplicate_charge"] == status
 
 
 def test_a_bill_without_line_items_is_not_itemized(db: Database, tmp_path: Path) -> None:
