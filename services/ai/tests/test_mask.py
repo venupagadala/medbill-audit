@@ -227,6 +227,7 @@ def test_table_text_cannot_be_made_by_hand() -> None:
         ("Please quote: QX-5521", "QX-5521"),
         ("Invoice no. QX-5521", "QX-5521"),
         ("Case: QX-5521", "QX-5521"),
+        ("Case number QX-7730", "QX-7730"),
         ("Account: QX-5521   Account: QX-9999", None),
         ("Ledger QX-5521", None),
     ],
