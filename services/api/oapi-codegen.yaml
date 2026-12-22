@@ -15,5 +15,6 @@ output-options:
     - getCase
     - updateCase
     - deleteCase
+    - retryCase
     - getDocument
     - listCaseEvents

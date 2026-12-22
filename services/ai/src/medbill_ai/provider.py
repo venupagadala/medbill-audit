@@ -95,6 +95,7 @@ class Gemini:
         if not re.fullmatch(r"[!-~]+", api_key):
             raise ProviderError("The Gemini API key is missing or holds characters it cannot")
         self._api_key = api_key
+        self.model = model
         self._url = ENDPOINT.format(model=quote(model, safe=""))
         self._transport = transport
 

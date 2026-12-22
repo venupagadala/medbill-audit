@@ -48,6 +48,9 @@ func TestAIRolePermissions(t *testing.T) {
 		{"change the audit log", `UPDATE app.audit_log SET action = 'x' WHERE false`, false},
 		{"erase the audit log", `DELETE FROM app.audit_log WHERE false`, false},
 		{"write a message as the user", `INSERT INTO app.messages (case_id, role, body) VALUES (gen_random_uuid(), 'user', 'x')`, false},
+		{"count a model call", `INSERT INTO app.model_calls (day, calls) VALUES ('2000-01-01', 1)`, true},
+		{"erase the count of model calls", `DELETE FROM app.model_calls WHERE false`, false},
+		{"create a job", `INSERT INTO app.jobs (case_id, kind) VALUES (gen_random_uuid(), 'extract')`, false},
 		{"delete a case", `DELETE FROM app.cases WHERE false`, false},
 	}
 	for _, tt := range tests {
