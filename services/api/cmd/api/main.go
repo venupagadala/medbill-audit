@@ -5,18 +5,39 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/venupagadala/medbill-audit/services/api/internal/httpapi"
 )
 
+const (
+	// The database is reached through a session pooler with few connections.
+	maxDBConns       = 5
+	statementTimeout = "5s"
+	shutdownTimeout  = 10 * time.Second
+	minSecretLength  = 32
+)
+
+// Secrets written in this public repository for local use.
+var publishedSecrets = []string{"local-wake-secret-not-for-production", "local-sweep-secret-not-for-production"}
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
 	if err := run(log); err != nil {
 		log.Error("api stopped", "error", err)
 		os.Exit(1)
@@ -27,13 +48,46 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	samples, err := httpapi.LoadSamples(os.DirFS(cmp.Or(os.Getenv("SAMPLES_DIR"), "data/samples")))
+	env, err := requiredEnv("DATABASE_URL", "WEB_ORIGIN", "AI_URL", "AI_WAKE_SECRET", "SWEEP_SECRET")
 	if err != nil {
 		return err
 	}
+	config, err := poolConfig(env["DATABASE_URL"])
+	if err != nil {
+		return err
+	}
+	if err := checkSettings(env, config.ConnConfig); err != nil {
+		return err
+	}
+
+	// os.Root keeps every document read inside the directory, symlinks included.
+	root, err := os.OpenRoot(cmp.Or(os.Getenv("SAMPLES_DIR"), "data/samples"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	samples, err := httpapi.LoadSamples(root.FS())
+	if err != nil {
+		return err
+	}
+
+	db, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	waker := httpapi.NewWaker(env["AI_URL"], env["AI_WAKE_SECRET"], log)
+
 	server := &http.Server{
-		Addr:              ":" + cmp.Or(os.Getenv("PORT"), "8080"),
-		Handler:           httpapi.New(samples),
+		Addr: ":" + cmp.Or(os.Getenv("PORT"), "8080"),
+		Handler: httpapi.New(httpapi.Config{
+			DB:          db,
+			Samples:     samples,
+			Documents:   root.FS(),
+			WebOrigin:   env["WEB_ORIGIN"],
+			SweepSecret: env["SWEEP_SECRET"],
+			Waker:       waker,
+			Log:         log,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -51,8 +105,105 @@ func run(log *slog.Logger) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
+		shutdown(server, func() { waker.Close(); db.Close() }, shutdownTimeout, log)
+		return nil
 	}
+}
+
+// checkSettings refuses values that are unsafe. Its errors name the variable and
+// never its value.
+func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
+	// The first attempt and every fallback: with sslmode "prefer" or "allow" one of
+	// them is not encrypted.
+	hosted := false
+	attempts := append([]*pgconn.FallbackConfig{{Host: database.Host, TLSConfig: database.TLSConfig}},
+		database.Fallbacks...)
+	for _, attempt := range attempts {
+		if !isLocal(attempt.Host) {
+			hosted = true
+			if attempt.TLSConfig == nil {
+				return errors.New("DATABASE_URL must use sslmode=require or stricter when it is not local")
+			}
+		}
+	}
+	for _, name := range []string{"WEB_ORIGIN", "AI_URL"} {
+		u, err := url.Parse(env[name])
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			env[name] != u.Scheme+"://"+u.Host {
+			return fmt.Errorf("%s must look like https://host[:port], with no path", name)
+		}
+		if !isLocal(u.Hostname()) {
+			hosted = true
+			if u.Scheme != "https" {
+				return fmt.Errorf("%s must use https when it is not local", name)
+			}
+		}
+	}
+	for _, name := range []string{"AI_WAKE_SECRET", "SWEEP_SECRET"} {
+		if len(env[name]) < minSecretLength {
+			return fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
+		}
+		if hosted && slices.Contains(publishedSecrets, env[name]) {
+			return fmt.Errorf("%s is a published placeholder; set a random value", name)
+		}
+	}
+	if env["AI_WAKE_SECRET"] == env["SWEEP_SECRET"] {
+		return errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
+	}
+	return nil
+}
+
+// isLocal reports whether a host is this machine. A path is a Unix socket.
+func isLocal(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback()) || strings.HasPrefix(host, "/")
+}
+
+// shutdown returns within limit. Requests still running then are cut off, which
+// cancels their database work, and resources that will not close are left to the
+// exiting process.
+func shutdown(server *http.Server, release func(), limit time.Duration, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Warn("cutting off requests at shutdown")
+		_ = server.Close()
+	}
+	released := make(chan struct{})
+	go func() {
+		release()
+		close(released)
+	}()
+	select {
+	case <-released:
+	case <-ctx.Done():
+		log.Warn("shutdown limit reached")
+	}
+}
+
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		// The parser's message can quote the address, password included.
+		return nil, errors.New("DATABASE_URL is not a valid connection string")
+	}
+	config.MaxConns = maxDBConns
+	// Set with a statement: a session pooler keeps it for the connection, but may
+	// not pass on a startup parameter.
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET statement_timeout = '"+statementTimeout+"'")
+		return err
+	}
+	return config, nil
+}
+
+func requiredEnv(names ...string) (map[string]string, error) {
+	values := map[string]string{}
+	var missing []error
+	for _, name := range names {
+		if values[name] = os.Getenv(name); values[name] == "" {
+			missing = append(missing, fmt.Errorf("%s is not set", name))
+		}
+	}
+	return values, errors.Join(missing...)
 }

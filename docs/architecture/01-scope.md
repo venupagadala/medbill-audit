@@ -40,5 +40,5 @@ The public demo must enforce the upload rule in the API, not only by hiding the 
 
 1. A visitor can choose a sample, see findings with their evidence, ask a question, and edit, approve and download a letter.
 2. The benchmark runs with one command and reports extraction accuracy, errors caught, false alarms, and time and cost per bill.
-3. The fine-tuned model has been compared with its untuned version and a hosted model on bill layouts absent from training.
+3. A model fine-tuned to understand unfamiliar table columns has been compared with its untuned version and a hosted model on bill layouts absent from training, and the whole pipeline has been measured with and without a model.
 4. Every published number comes from a saved benchmark run.

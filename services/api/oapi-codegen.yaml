@@ -9,3 +9,11 @@ output-options:
   include-operation-ids:
     - getHealth
     - listSamples
+    - createSession
+    - listCases
+    - createCase
+    - getCase
+    - updateCase
+    - deleteCase
+    - getDocument
+    - listCaseEvents

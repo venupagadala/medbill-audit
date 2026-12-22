@@ -1,12 +1,23 @@
 "use client";
 
-export default function ErrorPage() {
+import { Message } from "@/components/message";
+import { focusContent } from "@/lib/focus";
+
+export default function ErrorPage({ retry }: { retry: () => void }) {
+  function tryAgain() {
+    focusContent();
+    retry();
+  }
+
   return (
-    <main className="mx-auto w-full max-w-3xl px-6 py-16">
-      <h1 className="text-3xl font-semibold">Something went wrong</h1>
-      <p className="mt-3" role="alert">
-        The service may still be starting. Wait a minute, then reload the page.
+    <Message title="The service did not answer">
+      <p role="alert">
+        The service may still be starting, which takes about a minute. Wait a
+        moment, then try again.
       </p>
-    </main>
+      <button type="button" className="button" onClick={tryAgain}>
+        Try again
+      </button>
+    </Message>
   );
 }
