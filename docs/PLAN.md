@@ -56,7 +56,7 @@ Contract, database schema, fictional codes, first sample, CI and agent rules.
 
 | Chunk | Delivers | Needs |
 |---|---|---|
-| 5A Fine-tuning | Trained model compared with its untuned version, a hosted model and code alone | 4A, 4B, Kaggle |
+| 5A Fine-tuning | Trained model compared with its untuned version and a hosted model; the whole pipeline with and without a model | 4A, 4B, Kaggle |
 | 5B Model demo | Hugging Face page with saved examples | 5A |
 | 5C Launch polish | Monitoring, accessibility, README with measured results | 4A to 4D |
 

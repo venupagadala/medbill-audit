@@ -10,14 +10,15 @@ Sprint 0, 1A (sample generator), 1B (API core), 1D (security baseline) and the s
 
 | Chunk | Issue | Pull request | Checkout | State |
 |---|---|---|---|---|
-| 1C Extraction | #4 | #6 | `.worktrees/1c-extraction` | Being changed so that code reads the values and a model is asked only about unclear columns. The version before it rejected headings that were not on its list. Measure it on the test layouts, which its builder has not seen. |
+| 1C Extraction | #4 | #6 | `.worktrees/1c-extraction` | Being changed so that code reads the values and a model is asked only about unclear columns. The version before it rejected headings that were not on its list. Its builder has seen results on the test layouts, though not the reasons for each failure, so #15 replaces them before the benchmark. |
 | 2B Bill viewer | #11 | #16 | `.worktrees/2b-viewer` | Review findings fixed; second reviews |
 | 2C Remaining checks | #12 | none yet | `.worktrees/2c-checks` | Accepted in review; opens after 1C is merged |
+| Home page | #24 | none yet | | Venu does not like the current one. A UX brief and mock-up come first; show Venu before building |
 | 2A Worker | #10 | none yet | `.worktrees/2a-worker` | Security review passed, second correctness review; opens after 1C, 2C and 2B |
 
 ## Next
 
-1. Merge #16, then #6.
+1. Merge #23 (approved by Venu), because the `scan` check fails on every other pull request without it. Then #22, #16 and #6.
 2. Rebase 2C onto `main` with `git rebase --onto origin/main b6a5d67`, open its pull request and merge.
 3. Rebase 2A the same way. Use the `audit.py` from 2C, adapt to the new extraction interface, run `make generate`, and update the viewer's browser fixtures, which expect a sample case to be `queued`. Then review again.
 4. Deployment (2D, #14). Ask Venu before anything goes online.
@@ -29,7 +30,7 @@ Sprint 0, 1A (sample generator), 1B (API core), 1D (security baseline) and the s
 
 - Billing codes are fictional on purpose; the real ones are licensed. See [data and privacy](architecture/04-data-and-privacy.md).
 - Security has high priority. See [security](architecture/07-security.md).
-- Code reads every value of a bill. A model is asked only which field an unclear column holds, so a clear bill sends nothing. Venu approved this on 2026-12-21. Finding names by pattern was tried first and missed many. Chat and letters send stored lines, totals and findings; see the [security rules](architecture/07-security.md#rules).
+- Code reads every value of a bill. A model is asked only which field an unclear column holds, so a clear bill sends nothing, and an unclear one sends only headings and column kinds. Venu approved this on 2026-12-21. Finding names by pattern was tried first and missed many. Chat and letters send stored lines, totals and findings; see the [security rules](architecture/07-security.md#rules).
 - Commits use a GitHub no-reply address, because the repository is public.
 - The main app uses a hosted model; the fine-tuned model gets a separate demo.
 

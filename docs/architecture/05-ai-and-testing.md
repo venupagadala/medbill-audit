@@ -7,13 +7,13 @@
 1. Read words and their positions from the PDF. Scanned pages go through OCR first.
 2. Code splits the charge table into cells and works out what each column holds, from its heading and from its contents: dates, times, codes, whole numbers or amounts. Totals and header values are read from their labels.
 3. **If code recognises every column, no model is called.** Nothing leaves the service.
-4. If some columns are unclear, a model is asked once which field each one holds. It sees masked heading words and a few cells of the safe kinds above, never free text from an unrecognised column. Its answer is one field from a fixed list, or "unknown". Code checks the answer against every row. See [security](07-security.md#rules).
+4. If some columns are unclear, a model is asked once which field each one holds. It sees masked heading words, the kind of value in each column and simple facts about them, never a value from the document. Its answer is one field from a fixed list, or "unknown". Code checks the answer against every row. See [security](07-security.md#rules).
 5. Code reads every value from its cell, so each one has an exact position to highlight. The model never copies or writes a value.
 6. Anything still unclear goes to the user for confirmation.
 
 **Why the model does not copy the bill:** once the columns are known, code reads every value exactly, so a model could only add cost, delay and mistakes, and it would see more of the bill. What code cannot do well is understand headings that nobody listed, and real hospitals word them in many ways.
 
-**Why text and positions, rather than page images:** a digital PDF already contains exact positions, so the model does not have to guess where evidence is. It also needs less memory. Published results are mixed: a [benchmark on invoices and receipts](https://arxiv.org/html/2509.04469v1) found image input generally better. So this is the better fit for our limits, not proven to be more accurate. Image input is a stretch comparison.
+**Why text and positions, rather than page images:** a digital PDF already contains the exact words and their positions, so code can read values and place highlights without guessing. No image of the bill has to leave the service, and it needs less memory. Published results are mixed: a [benchmark on invoices and receipts](https://arxiv.org/html/2509.04469v1) found image input generally better. So this is the better fit for our limits, not proven to be more accurate. Image input is a stretch comparison.
 
 ## Models
 
@@ -65,7 +65,14 @@ The test set must include **clean bills** and **valid repeats**, such as the sam
 
 Comparing checks on perfect input with the whole pipeline shows whether a miss came from the rules or from extraction.
 
-The untuned model, fine-tuned model and hosted model receive the same unclear columns and are scored by the same code, next to a baseline that uses code alone. If a trained model does not beat the baseline, that result is published too. Digital and scanned bills are reported separately. With 100 bills, results include counts and confidence intervals, not only percentages.
+The code and its list of headings are frozen before the test set is used. Then two comparisons are made, scored by the same code:
+
+- **Unclear columns:** the untuned, fine-tuned and hosted models answer the same questions. Code alone is not compared here, because these are the columns it could not identify.
+- **Every bill, whole pipeline:** code alone, and code with each of the three models. This shows what a model really adds, even if that is little.
+
+Results count distinct headings and layouts, not only bills, because many bills can share one heading.
+
+Digital and scanned bills are reported separately. With 100 bills, results include counts and confidence intervals, not only percentages.
 
 ## Automated tests
 
