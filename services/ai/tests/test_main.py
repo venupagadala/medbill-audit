@@ -5,6 +5,7 @@ import pytest
 from database import ROOT, SAMPLES, Database
 from fastapi.testclient import TestClient
 from medbill_ai import main
+from medbill_ai.jobs import WrongRole, connect
 from medbill_ai.main import (
     PUBLISHED_PASSWORD,
     PUBLISHED_SECRETS,
@@ -13,6 +14,7 @@ from medbill_ai.main import (
     create_app,
 )
 from medbill_ai.worker import Worker
+from psycopg.conninfo import make_conninfo
 
 SECRET = "test-wake-secret-0123456789abcdef"  # noqa: S105
 LOCAL = {
@@ -94,7 +96,10 @@ HOSTED = "postgres://ai:real@db.example/medbill"
         ({"AI_DATABASE_URL": "postgres://ai:real@localhost,db.example/medbill"}, "sslmode"),
         ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=require"}, "verify-full"),
         ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-ca"}, "verify-full"),
-        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full&sslrootcert=/no/ca.crt"}, "certificate"),
+        (
+            {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full&sslrootcert=/no/ca.crt"},
+            "certificate",
+        ),
         ({"AI_DATABASE_URL": "postgres://ai:real@db.example:port/m?sslmode=verify-full"}, "valid"),
         ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full"}, "AI_WAKE_SECRET"),
         (
@@ -212,3 +217,24 @@ def test_the_published_values_are_the_ones_refused(file: str) -> None:
     text = (ROOT / file).read_text()
     assert PUBLISHED_PASSWORD in text
     assert file.endswith(".sql") or all(secret in text for secret in PUBLISHED_SECRETS)
+
+
+# Privileges are granted to medbill_ai, so another membership could add some unnoticed.
+@pytest.mark.parametrize(
+    "memberships",
+    [(), ("medbill_ai", "pg_monitor"), ("pg_read_all_data",)],
+    ids=["none", "one more", "another"],
+)
+def test_the_login_must_belong_to_medbill_ai_alone(
+    db: Database, memberships: tuple[str, ...]
+) -> None:
+    login = f"login_{db.name}"
+    db.run(f"CREATE ROLE {login} LOGIN PASSWORD 'test-password'")
+    try:
+        for role in memberships:
+            db.run(f"GRANT {role} TO {login}")
+        url = make_conninfo(db.url, user=login, password="test-password")  # noqa: S106
+        with pytest.raises(WrongRole), connect(url):
+            pytest.fail("The login was accepted")
+    finally:
+        db.run(f"DROP ROLE {login}")

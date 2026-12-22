@@ -47,6 +47,9 @@ class WrongRole(Exception):
     """The database role may do more than this service should."""
 
 
+# Every role the login can use, directly or through another. A superuser can use all of them.
+_MEMBERSHIPS = """SELECT array_agg(rolname::text) FROM pg_roles
+    WHERE rolname <> session_user AND pg_has_role(session_user, oid, 'MEMBER')"""
 _MAY_DO_TOO_MUCH = """SELECT
     has_any_column_privilege('app.sessions', 'SELECT, REFERENCES') OR bool_or(
         has_any_column_privilege(name, 'INSERT, UPDATE')
@@ -83,7 +86,9 @@ def connect(url: str) -> Iterator["Queue"]:
     ) as connection:
         # Set with a statement: a session pooler may not pass on a startup parameter.
         connection.execute("SELECT set_config('statement_timeout', %s, false)", [STATEMENT_TIMEOUT])
-        if connection.execute(_MAY_DO_TOO_MUCH).fetchone() != (False,):
+        if connection.execute(_MEMBERSHIPS).fetchone() != (["medbill_ai"],) or connection.execute(
+            _MAY_DO_TOO_MUCH
+        ).fetchone() != (False,):
             raise WrongRole
         yield Queue(connection)
 
