@@ -147,7 +147,7 @@ def test_a_partial_credit_holds_back_the_included_charge() -> None:
     assert (run.status, findings) == ("partial", [])
     assert run.reason == (
         "Could not match 1 credit on the bill to a charge. "
-        "Did not flag 1 charge that a credit on the bill may belong to"
+        "Did not compare 1 charge that a credit on the bill may belong to"
     )
 
 

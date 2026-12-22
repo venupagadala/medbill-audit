@@ -63,6 +63,11 @@ def test_a_credit_with_nothing_to_reverse_is_reported_and_never_high() -> None:
     assert reason == "Could not match 1 credit on the bill to a charge"
 
 
+def test_every_unmatched_credit_is_counted() -> None:
+    reason = judged(line(1, chargeCents=-900), line(2, chargeCents=-800))[2]
+    assert reason == "Could not match 2 credits on the bill to a charge"
+
+
 def test_a_reversed_charge_is_not_flagged_and_only_one_copy_is_taken_back() -> None:
     assert judged(line(1), line(2, chargeCents=-14000))[1] == []
     assert judged(line(1), line(2), line(3, chargeCents=-14000))[1] == ["bill-1"]
@@ -72,7 +77,6 @@ def test_omitted_rows_make_it_partial() -> None:
     assert judged(line(1), unclear=unread("/bill/lines/-"))[0] == "partial"
 
 
-HIGH = {"chargeCents": 14000}
 UNAPPLIED = "credit on the bill may belong to"
 UNMATCHED = "Could not match 1 credit on the bill to a charge"
 

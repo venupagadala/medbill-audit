@@ -121,7 +121,7 @@ def check_conflicts(
     reasons += credit_reasons(credits)
     if held:
         reasons.append(
-            f"Did not flag {count(len(held), 'charge')} that a credit on the bill may belong to"
+            f"Did not compare {count(len(held), 'charge')} that a credit on the bill may belong to"
         )
     if unsure:
         reasons.append(f"Could not read the modifiers of {count(len(unsure), 'line')}")
