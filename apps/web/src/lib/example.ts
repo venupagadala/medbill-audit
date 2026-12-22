@@ -44,7 +44,7 @@ const [visit, , , , , , , ivFirst, ivMore] = BILL_LINES;
 const ivMoreUnits = 2;
 const times = (cents: number, reference: number) => cents / reference;
 
-export const IV_HIGH_PRICE = `${money(ivFirst.cents)} is ${times(ivFirst.cents, REFERENCE_CENTS.ivFirstHour)} times the reference price of ${money(REFERENCE_CENTS.ivFirstHour)}.`;
+const IV_HIGH_PRICE = `${money(ivFirst.cents)} is ${times(ivFirst.cents, REFERENCE_CENTS.ivFirstHour)} times the reference price of ${money(REFERENCE_CENTS.ivFirstHour)}.`;
 
 /** The four possible errors, by the number that marks them. */
 export const NOTES = [

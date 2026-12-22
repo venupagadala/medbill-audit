@@ -138,6 +138,19 @@ for (const size of [PHONE, DESKTOP]) {
   }
 }
 
+for (const place of PLACES) {
+  test(`a press at the bottom of a short window brings the ${place} button's message into view`, async ({ page }) => {
+    await page.route(CASES_URL, (route) => route.abort());
+    await page.setViewportSize({ width: PHONE.width, height: place === "header" ? 400 : 500 });
+    await page.goto(WEB_URL);
+    await expect(sampleButton(page)).toBeVisible();
+    if (place === "header") await page.getByRole("button", { name: "Menu" }).click();
+    else await button(page, place).evaluate((element) => element.scrollIntoView({ block: "end" }));
+    await button(page, place).click();
+    await expect(alert(page, NOT_OPENED)).toBeInViewport({ ratio: 1 });
+  });
+}
+
 test("a list that arrives after 60 seconds can still be opened", async ({ page }) => {
   await page.clock.install();
   const samples = await hold(page, SAMPLES_URL);
@@ -265,6 +278,8 @@ test("a visitor who reached the case limit can start a new session at each butto
   database,
 }) => {
   let last = await openCase();
+  // Where the bill is below the button, the longest message must not push it.
+  await page.setViewportSize(PHONE);
   for (const place of PLACES) {
     await database.query(
       `INSERT INTO app.cases (session_id, title)
@@ -273,8 +288,10 @@ test("a visitor who reached the case limit can start a new session at each butto
     );
     await page.goto(WEB_URL);
     await expect(sampleButton(page)).toBeVisible();
+    const top = await billTop(page);
     await press(page, place);
     await expect(alert(page, CASE_LIMIT)).toBeInViewport({ ratio: 1 });
+    expect(await billTop(page)).toBe(top);
     await expectAccessible(page);
     const cases = await hold(page, CASES_URL);
     await page.getByRole("button", { name: "Start a new session" }).click();
