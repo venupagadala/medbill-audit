@@ -93,10 +93,12 @@ def test_three_codes_in_conflict_count_each_included_charge_once() -> None:
 
 @pytest.mark.parametrize("cents", [0, -900])
 def test_a_line_with_nothing_charged_is_not_a_conflict(cents: int) -> None:
-    assert judged(pair(chargeCents=cents)) == NOTHING
+    # A credit that reverses nothing is also reported as unmatched.
+    expected = NOTHING if cents == 0 else ("partial", [])
+    assert judged(pair(chargeCents=cents)) == expected
     lines = pair()
     lines[0].chargeCents = cents
-    assert judged(lines) == NOTHING
+    assert judged(lines) == expected
 
 
 def test_a_reversed_charge_is_not_a_conflict() -> None:
@@ -143,14 +145,17 @@ def test_an_unread_description_does_not_stop_a_reversal() -> None:
 def test_a_partial_credit_holds_back_the_included_charge() -> None:
     run, findings = check_conflicts(with_credit(chargeCents=-800), [rule("A", "B")], [])
     assert (run.status, findings) == ("partial", [])
-    assert run.reason == "Did not flag 1 charge that a credit on the bill may belong to"
+    assert run.reason == (
+        "Could not match 1 credit on the bill to a charge. "
+        "Did not flag 1 charge that a credit on the bill may belong to"
+    )
 
 
 @pytest.mark.parametrize("change", [{"code": "A"}, {"serviceDate": "2026-10-15"}])
 def test_a_credit_that_cannot_be_the_included_charge_changes_nothing(
     change: dict[str, object],
 ) -> None:
-    assert judged(with_credit(chargeCents=-1, **change)) == FOUND
+    assert judged(with_credit(chargeCents=-1, **change)) == ("partial", FOUND[1])
 
 
 def test_reasons_name_the_amount_and_tell_missing_from_unread() -> None:
@@ -165,3 +170,40 @@ def test_reasons_name_the_amount_and_tell_missing_from_unread() -> None:
 def test_a_discount_with_its_own_description_does_not_hide_a_conflict() -> None:
     lines = with_credit(code=None, description="Self-pay discount", chargeCents=-500)
     assert judged(lines) == ("partial", FOUND[1])
+
+
+def main_credit(**changes: object) -> list[BillLine]:
+    """The pair and a credit for the whole of the main charge."""
+    return with_credit(**{"code": "A", "chargeCents": -14000, **changes})
+
+
+@pytest.mark.parametrize("field", ["units", "code", "modifiers", "serviceDate"])
+def test_a_main_charge_that_may_be_cancelled_in_full_holds_the_conflict(field: str) -> None:
+    lines = main_credit(**{field: None})
+    assert judged(lines, unclear=unread(f"/bill/lines/2/{field}")) == ("partial", [])
+
+
+def test_a_main_charge_is_held_when_a_value_is_absent_or_its_credit_is_split() -> None:
+    assert judged(main_credit(units=None)) == ("partial", [])
+    halves = [*main_credit(chargeCents=-7000), line(4, code="A", chargeCents=-7000)]
+    assert judged(halves) == ("partial", [])
+
+
+def test_a_credit_too_small_to_cancel_the_main_charge_leaves_the_conflict() -> None:
+    assert judged(main_credit(chargeCents=-13999)) == ("partial", FOUND[1])
+
+
+def test_an_untouched_main_line_keeps_the_conflict_to_itself() -> None:
+    lines = [*main_credit(units=2), line(4, code="A", chargeCents=20000)]
+    assert judged(lines) == ("partial", [(["bill-4", "bill-2"], 900)])
+
+
+def test_without_a_main_charge_nothing_is_said_to_be_held_back() -> None:
+    lines = [line(2, code="B", chargeCents=900), line(3, code="B", chargeCents=-800)]
+    run, findings = check_conflicts(lines, [rule("A", "B")], [])
+    assert findings == []
+    assert run.reason == "Could not match 1 credit on the bill to a charge"
+
+
+def test_a_bill_of_only_an_unmatched_credit_is_not_checked() -> None:
+    assert judged([line(1, chargeCents=-900)]) == ("not_run", [])

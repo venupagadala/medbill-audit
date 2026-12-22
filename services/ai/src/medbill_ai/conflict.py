@@ -16,7 +16,7 @@ from medbill_ai.lines import (
     check_run,
     count,
     credit_reasons,
-    may_be_credited,
+    creditable_cents,
     modifiers,
     money,
     reversals,
@@ -59,8 +59,8 @@ def check_conflicts(
         day = None if "serviceDate" in bad else line.serviceDate
         code = None if "code" in bad else line.code
         cents = None if "chargeCents" in bad else line.chargeCents
-        if line.id in credits.unmatchable:
-            continue
+        if line.id in credits.unapplied:
+            continue  # Reported with the other credits.
         # Only what is still charged for can be charged twice over.
         if line.id in credits.taken_back or (cents is not None and cents <= 0):
             judged += 1
@@ -100,12 +100,19 @@ def check_conflicts(
                 sides = [[line for line in side if line.id not in unknown] for side in sides]
             main, included = sides
             included = [line for line in included if line.id not in questioned]
-            if main:
-                credited = {
-                    line.id for line in included if may_be_credited(line, credits.unapplied, unread)
-                }
-                held |= credited
-                included = [line for line in included if line.id not in credited]
+            if not (main and included):
+                continue
+            # Any credit puts an included charge in doubt. The main charge still stands
+            # unless the credits could cancel all of it.
+            credited = {line.id for line in included if creditable_cents(line, credits, unread)} | {
+                line.id
+                for line in main
+                if creditable_cents(line, credits, unread) >= (line.chargeCents or 0)
+            }
+            held |= credited
+            main, included = (
+                [line for line in side if line.id not in credited] for side in (main, included)
+            )
             if main and included:
                 questioned.update(line.id for line in included)
                 findings.append(_finding(rule, day, main, included))

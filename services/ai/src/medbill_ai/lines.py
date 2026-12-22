@@ -75,8 +75,7 @@ _REVERSAL_VALUES = {"serviceDate", "code", "modifiers", "units", "chargeCents"}
 @dataclass(frozen=True)
 class Reversals:
     taken_back: set[str]  # Charges that a credit reverses exactly, one for each.
-    unapplied: list[BillLine]  # Credits that reverse no charge exactly.
-    unmatchable: set[str]  # Those among them lacking a value needed to compare them.
+    unapplied: dict[str, BillLine]  # Credits that reverse no charge exactly, by line id.
 
 
 def reversals(lines: Sequence[BillLine], unread: dict[str, set[str]]) -> Reversals:
@@ -95,21 +94,20 @@ def reversals(lines: Sequence[BillLine], unread: dict[str, set[str]]) -> Reversa
         elif cents and match:
             charges[match].append(line.id)
 
-    result = Reversals(set(), [], set())
+    result = Reversals(set(), {})
     for credit, match in credits:
         if match and charges[match]:
             result.taken_back.add(charges[match].pop())
-            continue
-        result.unapplied.append(credit)
-        if match is None:
-            result.unmatchable.add(credit.id)
+        else:
+            result.unapplied[credit.id] = credit
     return result
 
 
-def may_be_credited(
-    charge: BillLine, credits: Sequence[BillLine], unread: dict[str, set[str]]
-) -> bool:
-    """Whether one of the credits could belong to the charge: nothing known says otherwise."""
+def creditable_cents(charge: BillLine, credits: Reversals, unread: dict[str, set[str]]) -> int:
+    """How much the unapplied credits that may belong to the charge add up to.
+
+    A credit may belong to a charge when nothing known about the two says otherwise.
+    """
 
     def known(line: BillLine, name: str) -> object:
         value = None if name in unread.get(line.id, set()) else getattr(line, name)
@@ -119,13 +117,14 @@ def may_be_credited(
         first, second = known(charge, name), known(credit, name)
         return first is not None and second is not None and first != second
 
-    def contradicts(credit: BillLine) -> bool:
+    total = 0
+    for credit in credits.unapplied.values():
         # Where no code is printed, as on a discount, the description says what it is for.
         uncoded = credit.code is None and "code" not in unread.get(credit.id, set())
         names = ["code", "serviceDate", *(["description"] if uncoded else [])]
-        return any(differ(credit, name) for name in names)
-
-    return not all(contradicts(credit) for credit in credits)
+        if not any(differ(credit, name) for name in names):
+            total -= credit.chargeCents or 0
+    return total
 
 
 def skipped_reasons(unread: int, missing: int, values: str) -> list[str]:
@@ -139,18 +138,9 @@ def skipped_reasons(unread: int, missing: int, values: str) -> list[str]:
 
 
 def credit_reasons(credits: Reversals) -> list[str]:
-    reasons = []
-    if credits.unmatchable:
-        reasons.append(
-            f"Could not check {count(len(credits.unmatchable), 'credit')}: "
-            "a value is missing or could not be read"
-        )
-    uncoded = sum(
-        line.code is None and line.id not in credits.unmatchable for line in credits.unapplied
-    )
-    if uncoded:
-        reasons.append(f"Could not match {count(uncoded, 'credit')} with no code to a charge")
-    return reasons
+    if not credits.unapplied:
+        return []
+    return [f"Could not match {count(len(credits.unapplied), 'credit')} on the bill to a charge"]
 
 
 def money(cents: int) -> str:

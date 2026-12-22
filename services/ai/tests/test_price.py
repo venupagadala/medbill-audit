@@ -53,9 +53,14 @@ def test_an_unread_value_is_not_judged(field: str) -> None:
     assert judged(line(1, **{field: None}), line(2, chargeCents=10))[0] == "partial"
 
 
-@pytest.mark.parametrize("cents", [0, -99000])
-def test_free_lines_and_credits_are_never_high(cents: int) -> None:
-    assert judged(line(1, chargeCents=cents)) == ("completed", [], None)
+def test_a_free_line_is_never_high() -> None:
+    assert judged(line(1, chargeCents=0)) == ("completed", [], None)
+
+
+def test_a_credit_with_nothing_to_reverse_is_reported_and_never_high() -> None:
+    status, flagged, reason = judged(line(1, chargeCents=-99000))
+    assert (status, flagged) == ("not_run", [])
+    assert reason == "Could not match 1 credit on the bill to a charge"
 
 
 def test_a_reversed_charge_is_not_flagged_and_only_one_copy_is_taken_back() -> None:
@@ -69,6 +74,7 @@ def test_omitted_rows_make_it_partial() -> None:
 
 HIGH = {"chargeCents": 14000}
 UNAPPLIED = "credit on the bill may belong to"
+UNMATCHED = "Could not match 1 credit on the bill to a charge"
 
 
 def credit(**changes: object) -> BillLine:
@@ -104,7 +110,7 @@ def test_a_description_is_compared_when_there_is_no_code() -> None:
     lines = [line(1, code=None), credit(code=None)]
     assert judged(*lines) == ("completed", [], None)
     reason = judged(*lines, unclear=unread("/bill/lines/1/description"))[2]
-    assert reason and "Could not check 1 credit" in reason
+    assert reason and UNMATCHED in reason
 
 
 def test_a_partial_credit_holds_back_the_charge() -> None:
@@ -114,14 +120,14 @@ def test_a_partial_credit_holds_back_the_charge() -> None:
 
 @pytest.mark.parametrize("change", [{"code": "DEMO-302"}, {"serviceDate": "2026-10-15"}])
 def test_a_credit_for_something_else_holds_back_nothing(change: dict[str, object]) -> None:
-    assert judged(line(1), credit(chargeCents=-1, **change)) == ("completed", ["bill-1"], None)
+    assert judged(line(1), credit(chargeCents=-1, **change)) == ("partial", ["bill-1"], UNMATCHED)
 
 
 def test_a_bill_of_only_an_unreadable_credit_is_not_completed() -> None:
     status, _, reason = judged(
         credit(code=None, units=None), unclear=unread("/bill/lines/0/code", "/bill/lines/0/units")
     )
-    assert status == "not_run" and reason and "credit" in reason
+    assert status == "not_run" and reason == UNMATCHED
 
 
 def test_reasons_tell_missing_from_unread() -> None:
@@ -141,7 +147,7 @@ def test_a_discount_with_its_own_description_hides_nothing() -> None:
     discount = credit(code=None, description="Self-pay discount", chargeCents=-500)
     status, flagged, reason = judged(line(1), discount)
     assert (status, flagged) == ("partial", ["bill-1"])
-    assert reason == "Could not match 1 credit with no code to a charge"
+    assert reason == UNMATCHED
 
 
 def test_a_credit_with_no_code_holds_back_the_charge_it_describes() -> None:
@@ -161,3 +167,18 @@ def test_a_credit_with_no_code_or_readable_description_holds_back_the_charge(
     unclear = unread(*[f"/bill/lines/1/{name}" for name in paths])
     status, flagged, reason = judged(line(1), unknown, unclear=unclear)
     assert (status, flagged) == ("partial", []) and reason and UNAPPLIED in reason
+
+
+def test_a_coded_credit_holds_back_its_code_whatever_the_description() -> None:
+    other_words = credit(description="Adjustment", chargeCents=-500)
+    assert judged(line(1), other_words)[1] == []
+
+
+def test_a_credit_with_an_unread_code_is_not_narrowed_by_its_description() -> None:
+    unknown = credit(code=None, description="Adjustment", chargeCents=-500)
+    assert judged(line(1), unknown, unclear=unread("/bill/lines/1/code"))[1] == []
+
+
+def test_an_unread_amount_is_not_taken_as_a_credit() -> None:
+    status, flagged, _ = judged(line(1), credit(), unclear=unread("/bill/lines/1/chargeCents"))
+    assert (status, flagged) == ("partial", ["bill-1"])

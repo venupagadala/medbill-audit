@@ -13,7 +13,7 @@ from medbill_ai.lines import (
     check_run,
     count,
     credit_reasons,
-    may_be_credited,
+    creditable_cents,
     money,
     reversals,
     rows_missing,
@@ -53,8 +53,8 @@ def check_prices(
         cents = None if "chargeCents" in bad else line.chargeCents
         units = None if "units" in bad else line.units
         code = None if "code" in bad else line.code
-        if line.id in credits.unmatchable:
-            continue
+        if line.id in credits.unapplied:
+            continue  # Reported with the other credits.
         # A credit, a free line or a charge that was taken back cannot be too high.
         if line.id in credits.taken_back or (cents is not None and cents <= 0):
             judged += 1
@@ -68,7 +68,7 @@ def check_prices(
         else:
             judged += 1
             if cents > TIMES_REFERENCE * prices[code] * units:
-                if may_be_credited(line, credits.unapplied, unread):
+                if creditable_cents(line, credits, unread):
                     held += 1
                 else:
                     findings.append(_finding(line, cents, units, prices[code]))
