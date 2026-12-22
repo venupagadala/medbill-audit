@@ -93,6 +93,7 @@ func run(log *slog.Logger) error {
 			Waker:       waker,
 			Log:         log,
 			Sessions:    sessionLimits(hosted),
+			Commit:      os.Getenv("RENDER_GIT_COMMIT"),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

@@ -249,3 +249,9 @@ def test_the_service_limits_how_long_a_request_may_take(monkeypatch: pytest.Monk
         monkeypatch.setenv(name, value)
     main.main()
     assert options["http"] is RequestDeadline
+
+
+def test_health_says_which_commit_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "0123abc")
+    client, _ = make_client()
+    assert client.get("/healthz").headers["x-commit"] == "0123abc"

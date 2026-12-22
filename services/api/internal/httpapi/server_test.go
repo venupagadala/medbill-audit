@@ -283,3 +283,15 @@ func TestUnknownRoutesAndWrongMethodsAnswerInJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswersSayWhichCommitIsRunning(t *testing.T) {
+	a := newAPI(t)
+	if got := a.do("GET", "/healthz", "", "").Header().Get("X-Commit"); got != "" {
+		t.Fatalf("without a commit: got %q", got)
+	}
+	a.config.Commit = "0123abc"
+	a.handler = New(a.config)
+	if got := a.do("GET", "/healthz", "", "").Header().Get("X-Commit"); got != "0123abc" {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -36,6 +36,7 @@ type Config struct {
 	Waker       *Waker
 	Log         *slog.Logger
 	Sessions    SessionLimits
+	Commit      string // what is deployed, when the host says
 }
 
 // Server implements the generated contract.ServerInterface.
@@ -127,6 +128,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}()
 
 		header := recorder.Header()
+		if s.Commit != "" {
+			header.Set("X-Commit", s.Commit)
+		}
 		header.Set("Cache-Control", "no-store")
 		header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		header.Set("Referrer-Policy", "no-referrer")

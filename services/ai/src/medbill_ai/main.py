@@ -115,8 +115,13 @@ def _is_local(host: str) -> bool:
 def create_app(wake_secret: str, worker: Worker) -> FastAPI:
     app = FastAPI(title="medbill-ai", docs_url=None, redoc_url=None, openapi_url=None)
 
+    # Set by Render. The check after a deployment waits for the new version.
+    commit = os.environ.get("RENDER_GIT_COMMIT")
+
     @app.get("/healthz")
-    def healthz() -> Health:
+    def healthz(response: Response) -> Health:
+        if commit:
+            response.headers["X-Commit"] = commit
         return Health(status=Status.ok)
 
     @app.post("/internal/wake")
