@@ -1,32 +1,30 @@
-"""Remove personal details from a bill before any of it leaves the process.
+"""Find the personal details in a document and remove them from text.
 
-Two passes: values that follow a field label, and patterns that identify a
-person wherever they appear. Masked names and numbers are then removed from
-every other place they occur. This is a safety net, not a guarantee: a name
-with no label and no address under it is not found.
+This is the second layer. The first is that only the charge table and the totals
+are ever sent; see `table`. Here, identity values found anywhere in the document
+are removed from those lines, with the usual patterns for contact details and
+identifiers.
 """
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import date
 
-from medbill_ai.pdf import Line, Word
-
-SEGMENT_GAP = 10  # Points of space that separate two table cells or columns.
-BELOW_POINTS = 30
-COLUMN_SLACK = 40
-POINTS_PER_CHARACTER = 4.5
+from medbill_ai.layout import Rows, below, labelled
+from medbill_ai.pdf import Line
+from medbill_ai.values import DATE, amounts, dates
 
 
 def _label(kind: str, strong: str, weak: str = "") -> str:
     """A strong label needs no colon. A weak one needs one, unless it is the whole cell."""
-    options = [rf"(?:{strong})(?!\w)[ \t]*[:#]?"] if strong else []
+    options = [rf"(?:{strong})(?![\w-])[ \t]*[:#]?"] if strong else []
     if weak:
         options.append(rf"(?:{weak})[ \t]*[:#]|^(?:{weak})[ \t]*$")
     return f"(?P<{kind}>{'|'.join(options)})"
 
 
-_NUMBER = r"[ \t]*(?:number|num\b|no\b\.?|#|id\b)"
-LABELS = re.compile(
+_NUMBER = r"[ \t]*(?:number|num\b|no\b\.?|#|id\b|reference|ref\b\.?)"
+IDENTITY_LABELS = re.compile(
     r"(?<![\w-])(?:"
     + "|".join(
         [
@@ -34,10 +32,9 @@ LABELS = re.compile(
                 "ID",
                 rf"(?:member|subscriber|policy|group|patient|insurance){_NUMBER}|mrn|ssn"
                 rf"|medical record(?:{_NUMBER})?|social security(?:{_NUMBER})?",
+                r"mbr|membership|member id|id",
             ),
-            _label("DOB", r"date of birth|birth[ \t]?date|d\.?o\.?b\.?", "born"),
-            _label("ACCOUNT", rf"(?:account|acct\.?){_NUMBER}", r"account|acct\.?"),
-            _label("CLAIM", rf"claim{_NUMBER}", "claim"),
+            _label("DOB", r"date of birth|birth[ \t]?(?:date|day)|d\.?o\.?b\.?", "born|bd"),
             _label(
                 "ADDRESS",
                 r"(?:patient|mailing|home|billing|street)[ \t]address",
@@ -46,9 +43,9 @@ LABELS = re.compile(
             _label(
                 "NAME",
                 r"(?:patient|member|guarantor|subscriber|insured)(?:'s)?[ \t]name"
-                r"|responsible party|bill to",
-                r"patient|guarantor|subscriber|insured|member|policy[ \t]?holder|beneficiary"
-                r"|dependent|attention|(?<![^\n])name",
+                r"|responsible party|bill to|prepared for|covered person",
+                r"patient|guarantor|subscriber|insured|policy[ \t]?holder|beneficiary"
+                r"|dependent|attention|member|pt|(?<![^\n])name",
             ),
         ]
     )
@@ -56,235 +53,150 @@ LABELS = re.compile(
     re.IGNORECASE,
 )
 
+_SUFFIX = (
+    "street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|way|place|pl|terrace"
+    "|circle|cir|highway|hwy|parkway|pkwy|trail"
+)
+_SUFFIXES = "|".join(f"{word.title()}|{word.upper()}" for word in _SUFFIX.split("|")) + "|Ct"
+# Street names are capitalised, which keeps "3 way" and "1 unit" in a description.
 _STREET = (
-    r"\b\d{1,6}[ \t]+(?:[\w'.-]+[ \t]+){0,4}?(?:street|st|avenue|ave|road|rd|boulevard|blvd"
-    r"|lane|ln|drive|dr|court|(?-i:Ct)|way|place|pl|terrace|circle|cir|highway|hwy|parkway|pkwy"
-    r"|trail)\b\.?(?:,?[ \t]*(?:apt|unit|suite|ste|#)\.?[ \t]*[\w-]+)?"
-    r"|\bp\.?[ \t]?o\.?[ \t]box[ \t]+\d+"
+    rf"(?<![\w/.-])\d{{1,6}}[ \t]+(?:[A-Z][\w'.-]*[ \t]+){{1,4}}?(?:{_SUFFIXES})\b\.?"
+    r"(?:,?[ \t]*(?:Apt|APT|Unit|UNIT|Suite|SUITE|Ste|STE|#)\.?[ \t]*[\w-]+)?"
+    r"|\b[Pp]\.?[ \t]?[Oo]\.?[ \t](?:Box|BOX)[ \t]+\d+"
 )
 _CITY = (
-    r"(?:[A-Za-z][A-Za-z.'-]*[ \t]){0,3}[A-Za-z][A-Za-z.'-]*,[ \t]*[A-Z]{2}[ \t]+\d{5}(?:-\d{4})?\b"
+    r"(?:[A-Za-z][A-Za-z.'-]*[ \t]){0,3}[A-Za-z][A-Za-z.'-]*,[ \t]*[A-Z]{2}[ \t]+"
+    r"\d{5}(?:-\d{4})?\b"
+)
+ADDRESS_PATTERNS = [re.compile(_STREET), re.compile(_CITY)]
+_HONORIFIC = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.[ \t]+[A-Z][\w'-]+(?:[ \t]+[A-Z][\w'-]+)*|(?<=\bDear )[^,:]+"
 )
 PATTERNS = [
     ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")),
     ("ID", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("PHONE", re.compile(r"(?<![\w$])(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]\d{4}\b")),
-    ("ADDRESS", re.compile(_STREET, re.IGNORECASE)),
-    ("ADDRESS", re.compile(_CITY)),
-    ("ADDRESS", re.compile(r"\b(?:apt|unit|suite|ste)\b\.?[ \t]*#?\d+\w?", re.IGNORECASE)),
-    ("NAME", re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.[ \t]+[A-Z][\w'-]+(?:[ \t]+[A-Z][\w'-]+)*")),
-    ("NAME", re.compile(r"(?<=\bDear )[^,:]+")),
-    # Service dates are recent, so a date this old is taken to be a birth date.
-    (
-        "DOB",
-        re.compile(r"\b(?:\d{1,2}[/-]\d{1,2}[/-](?:19\d\d|200\d)|(?:19\d\d|200\d)-\d\d-\d\d)\b"),
-    ),
-    # Any long run of digits that is not an amount of money.
-    (
-        "ID",
-        re.compile(
-            r"(?<![\w$,.-])(?!(?:\d{4}-\d\d-\d\d|\d\d?-\d\d?-\d{4})(?![\w-]))(?=[A-Za-z-]*(?:\d-?){6})[A-Za-z0-9-]+(?![\w,]|\.\d)"
-        ),
-    ),
+    *(("ADDRESS", pattern) for pattern in ADDRESS_PATTERNS),
+    ("NAME", _HONORIFIC),
+    # Any long run of digits that is not an amount of money. Dates are spared below.
+    ("ID", re.compile(r"(?<![\w$,.-])(?=[A-Za-z-]*(?:\d-?){6})[A-Za-z0-9-]+(?![\w,]|\.\d)")),
 ]
 
-# Words that stay even when they are also part of a name.
+# Words that stay even when they are also part of a name or an address.
 _COMMON = frozenset(
-    "amount bill charge charges center clinic code date description emergency health hospital "
-    "medical patient plan provider service statement the time total visit".split()
+    "amount and bill charge charges center clinic code date description emergency for health "
+    "hospital medical patient plan provider service statement the time total visit test care "
+    "room lab unit drug".split()
 )
+_STREET_WORDS = frozenset(_SUFFIX.split("|")) | {"apt", "unit", "suite", "ste", "box", "north"}
 _ORGANISATION = re.compile(r"hospital|medical|clinic|health|center|centre", re.IGNORECASE)
-
-
-@dataclass
-class _Cell:
-    """A run of words with no wide gap: one table cell or column entry."""
-
-    line: int
-    words: list[Word]
-
-    def __post_init__(self) -> None:
-        self.text = " ".join(word.text for word in self.words)
-        self.masks: list[tuple[int, int, str]] = []
-
-    @property
-    def x0(self) -> float:
-        return self.words[0].x0
-
-    @property
-    def y0(self) -> float:
-        return self.words[0].y0
-
-    def mask(self, start: int, end: int, kind: str) -> None:
-        if self.text[start:end].strip():
-            self.masks.append((start, end, kind))
-
-
-class MaskedText:
-    """A bill with personal details removed. Only `mask` can create one."""
-
-    def __init__(self, lines: list[Line], restorable: dict[str, str], _key: object) -> None:
-        if _key is not _KEY:
-            raise TypeError("MaskedText comes only from mask()")
-        self.lines = lines
-        # Account and claim numbers, kept here so code can put them in the output.
-        self.restorable = restorable
-
-    def numbered(self) -> str:
-        """The text sent to the model: numbered lines that keep the column layout."""
-        rows = []
-        for number, line in enumerate(self.lines, start=1):
-            row = ""
-            for word in line.words:
-                column = round(word.x0 / POINTS_PER_CHARACTER)
-                row += " " * max(column - len(row), 1 if row else 0) + word.text
-            rows.append(f"{number}|{row}")
-        return "\n".join(rows)
-
-    def __repr__(self) -> str:
-        return f"MaskedText({len(self.lines)} lines)"
-
-
-_KEY = object()
-
-
-def _cells(number: int, line: Line) -> list[_Cell]:
-    groups: list[list[Word]] = []
-    for word in line.words:
-        if not groups or word.x0 - groups[-1][-1].x1 > SEGMENT_GAP:
-            groups.append([])
-        groups[-1].append(word)
-    return [_Cell(number, group) for group in groups]
-
-
-def _fits(kind: str, text: str) -> bool:
-    """Whether a neighbouring cell can be the value of a label of this kind."""
-    if LABELS.search(text) or ":" in text or "$" in text:
-        return False
-    if kind == "NAME":
-        return not any(c.isdigit() for c in text)
-    if kind == "ADDRESS":
-        return True
-    return any(c.isdigit() for c in text)
-
-
-def _below(rows: list[list[_Cell]], cell: _Cell) -> list[_Cell]:
-    """Cells under `cell`, on the nearest line that has any in its column."""
-    for row in rows[cell.line + 1 :]:
-        near = [other for other in row if 0 < other.y0 - cell.y0 <= BELOW_POINTS]
-        if not near:
-            break
-        if under := [other for other in near if abs(other.x0 - cell.x0) <= COLUMN_SLACK]:
-            return under
-    return []
-
-
-def _mask_labelled(rows: list[list[_Cell]]) -> None:
-    for row in rows:
-        for position, cell in enumerate(row):
-            found = list(LABELS.finditer(cell.text))
-            for index, label in enumerate(found):
-                kind = str(label.lastgroup)
-                end = found[index + 1].start() if index + 1 < len(found) else len(cell.text)
-                if cell.text[label.end() : end].strip(" :#-"):
-                    cell.mask(label.end(), end, kind)
-                    continue
-                # The value is in the cell to the right or on the line below.
-                # Both are masked: hiding too much is the safer mistake.
-                for other in row[position + 1 : position + 2] + _below(rows, cell):
-                    if _fits(kind, other.text):
-                        other.mask(0, len(other.text), kind)
-
-
-def _mask_patterns(rows: list[list[_Cell]]) -> None:
-    for row in rows:
-        for cell in row:
-            for kind, pattern in PATTERNS:
-                for match in pattern.finditer(cell.text):
-                    cell.mask(match.start(), match.end(), kind)
-
-
-def _mask_names_over_addresses(rows: list[list[_Cell]]) -> None:
-    """An unlabelled mailing block: the line above a street address is a name."""
-    for row in rows:
-        for cell in row:
-            # Only a line that starts with an address, not a description that mentions one.
-            is_address = any(
-                kind == "ADDRESS" and start == 0
-                for under in _below(rows, cell)
-                for start, _, kind in under.masks
-            )
-            if (
-                is_address
-                and not cell.masks
-                and _fits("NAME", cell.text)
-                and not _ORGANISATION.search(cell.text)
-            ):
-                cell.mask(0, len(cell.text), "NAME")
+_WORD = re.compile(r"[^\W\d_]+")
 
 
 def _bare(word: str) -> str:
-    return word.strip(".,;:()'\"").casefold()
+    return "".join(c for c in word.casefold() if c.isalnum())
 
 
-def mask(lines: list[Line]) -> MaskedText:
-    rows = [_cells(number, line) for number, line in enumerate(lines)]
-    _mask_labelled(rows)
-    _mask_patterns(rows)
-    _mask_names_over_addresses(rows)
+@dataclass
+class Identity:
+    """What the document says about the person. It never leaves the process."""
 
-    tokens: dict[str, str] = {}  # Real value to placeholder, for account and claim numbers.
-    repeats: dict[str, str] = {}  # A masked word to its placeholder, wherever else it occurs.
+    words: dict[str, str] = field(default_factory=dict)  # A name or address word to its kind.
+    numbers: set[str] = field(default_factory=set)  # Identifiers, letters and digits only.
+    birth: set[date] = field(default_factory=set)
 
-    def placeholder(kind: str, value: str) -> str:
-        if kind not in ("ACCOUNT", "CLAIM"):
-            return f"[{kind}]"
-        if value not in tokens:
-            tokens[value] = f"[{kind}_{len(tokens) + 1}]"
-        return tokens[value]
+    def add(self, kind: str, value: str) -> None:
+        if kind == "DOB":
+            self.birth.update(dates(value))
+            return
+        if kind == "ID" or (kind != "ADDRESS" and any(c.isdigit() for c in value)):
+            for part in value.split():
+                if len(bare := _bare(part)) >= 4 and any(c.isdigit() for c in bare):
+                    self.numbers.add(bare)
+            return
+        for part in _WORD.findall(value):
+            word = part.casefold()
+            minimum = 2 if kind == "NAME" else 4
+            if len(word) >= minimum and word not in _COMMON | _STREET_WORDS:
+                self.words[word] = kind
+        if kind == "ADDRESS":
+            self.numbers.update(re.findall(r"\b\d{4,}\b", value))
 
-    masked: list[list[list[tuple[Word, str]]]] = []
+    def found_in(self, text: str) -> str | None:
+        """The kind of identity value that `text` holds, if any."""
+        for part in _WORD.findall(text):
+            if kind := self.words.get(part.casefold()):
+                return kind
+        # The digits of an amount can match a postcode by chance.
+        bare = "" if amounts(text) else _bare(text)
+        if any(number in bare for number in self.numbers):
+            return "ID"
+        if self.birth.intersection(dates(text)):
+            return "DOB"
+        return None
+
+
+def identity(rows: Rows, account_numbers: list[str]) -> Identity:
+    found = Identity()
+    for number in account_numbers:
+        found.add("ID", number)
+    for kind, value, inline in labelled(rows, IDENTITY_LABELS):
+        # A neighbour of a label is taken only if it could be that kind of value.
+        digits = any(c.isdigit() for c in value)
+        if not inline and ("$" in value or (kind != "ADDRESS" and (kind == "NAME") == digits)):
+            continue
+        found.add(kind, value)
     for row in rows:
-        new_row = []
         for cell in row:
-            texts = [word.text for word in cell.words]
-            starts = [0]
-            for text in texts[:-1]:
-                starts.append(starts[-1] + len(text) + 1)
-            # Longest first, so that a label's whole value wins over a pattern inside it.
-            for start, end, kind in sorted(cell.masks, key=lambda m: m[0] - m[1]):
-                hit = [
-                    i
-                    for i, word in enumerate(cell.words)
-                    if starts[i] < end
-                    and starts[i] + len(word.text) > start
-                    and texts[i] == word.text
-                ]
-                if not hit:
-                    continue
-                first = hit[0]
-                kept = cell.words[first].text[: max(start - starts[first], 0)]
-                value = " ".join(cell.words[i].text for i in hit)[len(kept) :].strip(" :#-")
-                token = placeholder(kind, value)
-                for i in hit:
-                    texts[i] = ""
-                texts[first] = kept + token
-                for part in value.split():
-                    bare = _bare(part)
-                    is_name = kind == "NAME" and len(bare) >= 3 and bare.isalpha()
-                    is_number = kind != "NAME" and len(bare) >= 5 and any(map(str.isdigit, bare))
-                    if (is_name or is_number) and bare not in _COMMON:
-                        repeats[bare] = token
-            new_row.append(list(zip(cell.words, texts, strict=True)))
-        masked.append(new_row)
+            for pattern in ADDRESS_PATTERNS:
+                for match in pattern.finditer(cell.text):
+                    found.add("ADDRESS", match[0])
+            for match in _HONORIFIC.finditer(cell.text):
+                found.add("NAME", match[0].split(".", 1)[-1])
+    # An unlabelled mailing block: the line above a street address is a name.
+    for row in rows:
+        for cell in row:
+            text = cell.text.split(":")[-1].strip()
+            if (
+                text
+                and any(
+                    p.match(other.text) for p in ADDRESS_PATTERNS for other in below(rows, cell)
+                )
+                and not any(c.isdigit() for c in text)
+                and len(text.split()) <= 5
+                and not _ORGANISATION.search(text)
+            ):
+                found.add("NAME", text)
+    return found
 
-    result = []
-    for line, new_row in zip(lines, masked, strict=True):
-        words = [
-            replace(word, text=repeats.get(_bare(text), text))
-            for cell in new_row
-            for word, text in cell
-            if text
-        ]
-        result.append(replace(line, words=tuple(words)))
-    return MaskedText(result, {token: value for value, token in tokens.items()}, _KEY)
+
+def redact(line: Line, known: Identity) -> Line:
+    """The line with identity values and identifiers replaced by their kind."""
+    text = line.text
+    spared = [match.span() for match in DATE.finditer(text)]
+    spans = [
+        (match.start(), match.end(), kind)
+        for kind, pattern in PATTERNS
+        for match in pattern.finditer(text)
+        if kind not in ("ID", "PHONE")
+        or not any(match.start() < end and start < match.end() for start, end in spared)
+    ]
+    spans += [
+        (*match.span(), "DOB")
+        for match in DATE.finditer(text)
+        if known.birth.intersection(dates(match[0]))
+    ]
+    words = []
+    start = 0
+    previous = None
+    for word in line.words:
+        end = start + len(word.text)
+        kind = next((k for a, b, k in spans if a < end and start < b), None)
+        kind = kind or known.found_in(word.text)
+        start = end + 1
+        if kind is None:
+            words.append(word)
+        elif kind != previous:
+            words.append(replace(word, text=f"[{kind}]"))
+        previous = kind
+    return replace(line, words=tuple(words))

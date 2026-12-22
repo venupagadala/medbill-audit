@@ -1,8 +1,7 @@
-"""Read a PDF into lines of positioned words.
+"""Read a PDF into lines of positioned words, keeping only text a reader can see.
 
-Parsing runs in a child process, so that a slow or memory-hungry file can be
-stopped, and so that the parser's own warnings never reach our logs. The child
-is this module run as a script: PDF bytes on standard input, JSON on output.
+Files are handled in a child process, so that a slow or memory-hungry one can be
+stopped, and so that the parser's own warnings never reach our logs.
 """
 
 import io
@@ -10,7 +9,9 @@ import json
 import resource
 import subprocess  # noqa: S404
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_PAGES = 10
@@ -20,6 +21,9 @@ MAX_WORD_CHARS = 100  # Masking patterns slow down badly on enormous words.
 TIMEOUT_SECONDS = 60.0  # The production machine has a tenth of a CPU.
 MAX_CHILD_MEMORY = 384 * 1024 * 1024
 SAME_LINE_POINTS = 3
+MIN_TEXT_POINTS = 4  # Smaller print cannot be read.
+MIN_ALPHA = 26  # Of 255: about a tenth.
+_INVISIBLE_MODES = (3, 7)  # PDF text render modes that paint nothing.
 
 MESSAGES = {
     "file_too_large": "The file is larger than 5 MB.",
@@ -58,14 +62,14 @@ class Line:
         return " ".join(word.text for word in self.words)
 
 
-def read_pdf(data: bytes, *, timeout: float = TIMEOUT_SECONDS) -> list[Line]:
-    """Return the lines of every page, top to bottom."""
+def run_limited(module: str, data: bytes, timeout: float) -> Any:
+    """Run `module` as a script on `data`, within the limits, and return its JSON."""
     if len(data) > MAX_BYTES:
         raise DocumentError("file_too_large")
     try:
         # An empty environment keeps the model key away from the parser.
         child = subprocess.run(  # noqa: S603
-            [sys.executable, "-I", "-m", "medbill_ai.pdf"],
+            [sys.executable, "-I", "-m", module],
             input=data,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -80,7 +84,81 @@ def read_pdf(data: bytes, *, timeout: float = TIMEOUT_SECONDS) -> list[Line]:
     result = json.loads(child.stdout)
     if "error" in result:
         raise DocumentError(result["error"])
-    return [Line(page, tuple(Word(*word) for word in words)) for page, words in result["lines"]]
+    return result
+
+
+def child_main(work: Callable[[list[Line]], object]) -> None:
+    """The child's side of `run_limited`."""
+    if sys.platform == "linux":  # macOS does not enforce an address space limit.
+        resource.setrlimit(resource.RLIMIT_AS, (MAX_CHILD_MEMORY, MAX_CHILD_MEMORY))
+    try:
+        result = work(parse(sys.stdin.buffer.read()))
+    except DocumentError as error:
+        result = {"error": error.code}
+    except Exception:  # The parser raises many types; their messages can quote the file.
+        result = {"error": "unreadable"}
+    json.dump(result, sys.stdout)
+
+
+def _hidden_origins(document: Any, number: int) -> set[tuple[int, int]]:
+    """Where characters start that are painted invisibly or see-through."""
+    import pypdfium2.raw as raw
+
+    page = document[number]
+    text = page.get_textpage()
+    left, bottom, right, top = page.get_mediabox()
+    rotation = page.get_rotation()
+    origins: set[tuple[int, int]] = set()
+    x, y = raw.c_double(), raw.c_double()
+    channels = [raw.c_uint() for _ in range(4)]
+    for index in range(text.count_chars()):
+        item = raw.FPDFText_GetTextObject(text, index)
+        if not item:
+            continue
+        mode = raw.FPDFTextObj_GetTextRenderMode(item)
+        stroked = mode in (1, 5)
+        colour = raw.FPDFPageObj_GetStrokeColor if stroked else raw.FPDFPageObj_GetFillColor
+        see_through = bool(colour(item, *channels)) and channels[3].value < MIN_ALPHA
+        if mode in _INVISIBLE_MODES or see_through:
+            raw.FPDFText_GetCharOrigin(text, index, x, y)
+            # The same turn that the word reader applies to a rotated page.
+            u, v = {
+                90: (y.value - bottom, right - x.value),
+                180: (right - x.value, top - y.value),
+                270: (top - y.value, x.value - left),
+            }.get(rotation, (x.value - left, y.value - bottom))
+            origins.add((round(u), round(v)))
+    return origins
+
+
+def _is_white(colour: object) -> bool:
+    values = colour if isinstance(colour, (tuple, list)) else (colour,)
+    if len(values) == 4:  # CMYK
+        return all(v == 0 for v in values)
+    return bool(values) and all(v == 1 for v in values)
+
+
+def _visible(page: Any, hidden: set[tuple[int, int]]) -> Callable[[dict[str, Any]], bool]:
+    """A test for characters that a reader of the page could see."""
+    left, top, right, bottom = page.cropbox
+    dark = [r for r in page.rects if r.get("fill") and not _is_white(r.get("non_stroking_color"))]
+
+    def visible(item: dict[str, Any]) -> bool:
+        if item["object_type"] != "char":
+            return True
+        x = (item["x0"] + item["x1"]) / 2
+        y = (item["top"] + item["bottom"]) / 2
+        if not (left <= x <= right and top <= y <= bottom) or item["size"] < MIN_TEXT_POINTS:
+            return False
+        e, f = item["matrix"][4], item["matrix"][5]
+        if (round(e), round(f)) in hidden:
+            return False
+        # White text shows only on a filled background.
+        return not _is_white(item.get("non_stroking_color")) or any(
+            r["x0"] <= x <= r["x1"] and r["top"] <= y <= r["bottom"] for r in dark
+        )
+
+    return visible
 
 
 def _group(page: int, words: list[Word]) -> list[tuple[int, list[Word]]]:
@@ -96,41 +174,30 @@ def _group(page: int, words: list[Word]) -> list[tuple[int, list[Word]]]:
     return lines
 
 
-def _parse(data: bytes) -> dict[str, object]:
+def parse(data: bytes) -> list[Line]:
+    """The lines of every page, top to bottom. Call it only inside the limits."""
     import pdfplumber
+    import pypdfium2
 
-    lines: list[tuple[int, list[list[object]]]] = []
+    lines: list[Line] = []
     words_seen = chars_seen = 0
     with pdfplumber.open(io.BytesIO(data)) as document:
         if len(document.pages) > MAX_PAGES:
-            return {"error": "too_many_pages"}
+            raise DocumentError("too_many_pages")
+        layers = pypdfium2.PdfDocument(data)
         for number, page in enumerate(document.pages, start=1):
+            shown = page.filter(_visible(page, _hidden_origins(layers, number - 1)))
             words = [
                 Word(w["text"], w["x0"], w["top"], w["x1"], w["bottom"])
-                for w in page.extract_words()
+                for w in shown.extract_words()
             ]
             words_seen += len(words)
             chars_seen += sum(len(word.text) for word in words)
             longest = max((len(word.text) for word in words), default=0)
             if words_seen > MAX_WORDS or chars_seen > MAX_CHARS or longest > MAX_WORD_CHARS:
-                return {"error": "too_much_text"}
-            lines += [
-                (p, [[w.text, w.x0, w.y0, w.x1, w.y1] for w in members])
-                for p, members in _group(number, words)
-            ]
+                raise DocumentError("too_much_text")
+            lines += [Line(number, tuple(members)) for _, members in _group(number, words)]
             page.close()
-    return {"lines": lines} if lines else {"error": "no_text"}
-
-
-def _main() -> None:
-    if sys.platform == "linux":  # macOS does not enforce an address space limit.
-        resource.setrlimit(resource.RLIMIT_AS, (MAX_CHILD_MEMORY, MAX_CHILD_MEMORY))
-    try:
-        result = _parse(sys.stdin.buffer.read())
-    except Exception:  # The parser raises many types; their messages can quote the file.
-        result = {"error": "unreadable"}
-    json.dump(result, sys.stdout)
-
-
-if __name__ == "__main__":
-    _main()
+    if not lines:
+        raise DocumentError("no_text")
+    return lines

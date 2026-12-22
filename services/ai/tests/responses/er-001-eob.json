@@ -1,22 +1,4 @@
 {
-  "plan": {
-    "value": "Example Health Plan (fictional)",
-    "cites": [
-      2
-    ]
-  },
-  "claimNumber": {
-    "value": "[CLAIM_1]",
-    "cites": [
-      3
-    ]
-  },
-  "provider": {
-    "value": "Example Valley Hospital (fictional)",
-    "cites": [
-      4
-    ]
-  },
   "lines": [
     {
       "cites": [

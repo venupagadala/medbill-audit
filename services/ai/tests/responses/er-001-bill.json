@@ -1,22 +1,4 @@
 {
-  "provider": {
-    "value": "Example Valley Hospital (fictional)",
-    "cites": [
-      2
-    ]
-  },
-  "accountNumber": {
-    "value": "[ACCOUNT_1]",
-    "cites": [
-      3
-    ]
-  },
-  "statementDate": {
-    "value": "2026-11-05",
-    "cites": [
-      4
-    ]
-  },
   "lines": [
     {
       "cites": [

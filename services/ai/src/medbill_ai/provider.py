@@ -1,7 +1,8 @@
 """The model behind a small interface, and its Gemini implementation.
 
-A provider accepts `MaskedText` only, so unmasked text cannot reach a model
-without a type error here and a runtime error below.
+A provider accepts `TableText` only, which holds the charge table and totals with
+personal details removed. Anything else is a type error here and a runtime error
+below.
 
 The Gemini call has not been tested against the live service.
 """
@@ -9,19 +10,22 @@ The Gemini call has not been tested against the live service.
 import http.client
 import json
 import os
+import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from medbill_ai.mask import MaskedText
+from medbill_ai.table import TableText
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-TIMEOUT_SECONDS = 60
+TIMEOUT_SECONDS = 60  # For one whole call, however slowly the bytes arrive.
 MAX_REPLY_BYTES = 1_000_000
-MAX_OUTPUT_TOKENS = 16_000
+MAX_OUTPUT_TOKENS = 40_000  # Room for the 500 rows that extraction accepts.
 
 
 class ProviderError(Exception):
@@ -29,7 +33,7 @@ class ProviderError(Exception):
 
 
 class Provider(Protocol):
-    def complete(self, instructions: str, document: MaskedText, schema: Mapping[str, Any]) -> str:
+    def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
         """Return the model's reply, which the caller must treat as untrusted."""
         ...
 
@@ -44,14 +48,43 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _send(request: urllib.request.Request) -> bytes:
+def _read(request: urllib.request.Request, deadline: float) -> bytes:
     opener = urllib.request.build_opener(_NoRedirects)
     with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-        return bytes(response.read(MAX_REPLY_BYTES + 1))
+        reply = b""
+        while len(reply) <= MAX_REPLY_BYTES and (chunk := response.read1(65_536)):
+            reply += chunk
+            if time.monotonic() > deadline:
+                raise TimeoutError
+        return reply
+
+
+def _send(request: urllib.request.Request) -> bytes:
+    """One call with an overall deadline: a socket timeout alone restarts at each byte."""
+    outcome: list[bytes | BaseException] = []
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+
+    def work() -> None:
+        try:
+            outcome.append(_read(request, deadline))
+        except BaseException as error:  # Handed to the caller below.
+            outcome.append(error)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(TIMEOUT_SECONDS)
+    if not outcome:
+        raise TimeoutError
+    if isinstance(outcome[0], BaseException):
+        raise outcome[0]
+    return outcome[0]
 
 
 class Gemini:
     def __init__(self, api_key: str, model: str, transport: Transport = _send) -> None:
+        # The HTTP library quotes a header it cannot send, so refuse such a key here.
+        if not re.fullmatch(r"[!-~]+", api_key):
+            raise ProviderError("The Gemini API key is missing or holds characters it cannot")
         self._api_key = api_key
         self._url = ENDPOINT.format(model=quote(model, safe=""))
         self._transport = transport
@@ -64,9 +97,9 @@ class Gemini:
             raise ProviderError("GEMINI_API_KEY is not set")
         return cls(key, os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL)
 
-    def complete(self, instructions: str, document: MaskedText, schema: Mapping[str, Any]) -> str:
-        if not isinstance(document, MaskedText):
-            raise TypeError("Only masked text may be sent to a model")
+    def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
+        if not isinstance(document, TableText):
+            raise TypeError("Only a prepared charge table may be sent to a model")
         body = {
             "systemInstruction": {"parts": [{"text": instructions}]},
             "contents": [{"role": "user", "parts": [{"text": document.numbered()}]}],
@@ -83,13 +116,17 @@ class Gemini:
             headers={"Content-Type": "application/json", "x-goog-api-key": self._api_key},
             method="POST",
         )
-        # Errors are not chained: an HTTP error holds the reply, which may quote the bill.
+        # Failures are raised outside the handler, so that no error is chained: an HTTP
+        # error holds the reply, and others can quote the request or its headers.
+        failure = None
         try:
             raw = self._transport(request)
         except urllib.error.HTTPError as error:
-            raise ProviderError(f"Gemini returned HTTP {error.code}") from None
-        except (OSError, http.client.HTTPException):
-            raise ProviderError("Gemini could not be reached") from None
+            failure = f"Gemini returned HTTP {error.code}"
+        except (OSError, http.client.HTTPException, ValueError):
+            failure = "Gemini could not be reached"
+        if failure:
+            raise ProviderError(failure)
         if len(raw) > MAX_REPLY_BYTES:
             raise ProviderError("Gemini's reply was too large")
         try:

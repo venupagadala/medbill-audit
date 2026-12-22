@@ -1,132 +1,205 @@
-import json
+"""What leaves the process. Every layout here is made for these tests."""
 
 import pytest
-from ai_fakes import FakeProvider, Text, make_pdf, rows
-from medbill_ai.extract import extract_bill
-from medbill_ai.mask import MaskedText, mask
-from medbill_ai.pdf import read_pdf
+from ai_fakes import ITEM, Text, cells, charges, make_pdf, rows
+from medbill_ai.pdf import parse
+from medbill_ai.table import Prepared, TableText, prepare
+
+
+def prepared(*pages: list[Text]) -> Prepared:
+    return prepare(parse(make_pdf(*pages)))
 
 
 def sent(*pages: list[Text]) -> str:
-    """The exact text a model is given for these pages."""
-    provider = FakeProvider("{}")
-    extract_bill(make_pdf(*pages), provider)
-    return provider.sent
+    """The text a model would be given for these pages."""
+    text = prepared(*pages).text
+    return text.numbered() if text else ""
 
 
-@pytest.mark.parametrize(
-    ("printed", "secrets"),
-    [
-        ("Patient: Jane Q Testperson", ["Jane", "Testperson"]),
-        ("Patient Name Jane Testperson", ["Jane", "Testperson"]),
-        ("Guarantor: Testperson, John", ["John", "Testperson"]),
-        ("Name: Jane Testperson", ["Jane", "Testperson"]),
-        ("Address: 12 Maple Court, Springfield, IL 62704", ["Maple", "Springfield", "62704"]),
-        ("Mailing address: Rural Route Nowhere", ["Rural", "Nowhere"]),
-        ("742 Evergreen Terrace Apt 4B", ["Evergreen", "4B"]),
-        ("P.O. Box 1234", ["1234"]),
-        ("Date of Birth: 03/04/1985", ["03/04/1985"]),
-        ("DOB 3/4/2019", ["2019"]),
-        ("Born: March 4, 1985", ["March", "1985"]),
-        ("seen as 1985-03-04 before", ["1985"]),
-        ("Account Number: AB-778-Q", ["AB-778-Q"]),
-        ("Acct # 99887", ["99887"]),
-        ("Member ID: XQH1234", ["XQH1234"]),
-        ("Group No. G-55", ["G-55"]),
-        ("MRN: 40017", ["40017"]),
-        ("SSN 123-45-6789", ["123-45-6789"]),
-        ("reference ZZ99120034 attached", ["99120034"]),
-        ("Call (555) 010-4477 or jane@example.com", ["010-4477", "jane@"]),
-        ("Prepared for Mrs. Jane Testperson", ["Jane", "Testperson"]),
-        ("Dear Jane Testperson,", ["Jane", "Testperson"]),
-        ("Name: Jane Testperson", ["Testperson"]),
-        ("Patient: Jane Testperson DOB: 03/04/1985", ["Jane", "Testperson", "1985"]),
-    ],
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+HEADER = rows(
+    "Riverbend Clinic",
+    "Seen on behalf of   Jane Q Testperson",
+    "Client: Jane Testperson",
+    "c/o Jane Testperson",
+    "12 Maple Court",
+    "Springfield, IL 62704",
+    "Yr of birth 1985/March/04 noted",
+    "Natal day: 1985/03/04",
+    "Cardholder ref XQH-99120034 jane@example.com (555) 010-4477",
 )
-def test_personal_details_are_masked(printed: str, secrets: list[str]) -> None:
-    text = sent(rows(printed))
-    for secret in secrets:
+
+
+def test_nothing_above_or_below_the_table_is_sent() -> None:
+    footer: list[Text] = [(40, 700, "Questions about Jane Testperson's stay? Write to us.")]
+    text = sent(HEADER + charges(ITEM, top=300) + footer)
+    assert flat(text.replace("|", "| ")).count("2026-10-14") == 1
+    for secret in ("Jane", "Testperson", "Maple", "Springfield", "62704", "1985", "XQH", "4477"):
         assert secret not in text
+    assert "Riverbend" not in text
+    # Lines keep their numbers.
+    assert text.splitlines()[0] == "1|" and len(text.splitlines()) == 12
+
+
+def test_a_table_line_and_a_total_are_masked_as_a_second_layer() -> None:
+    page = [
+        *rows("Patient: Jane Testperson", "Member ID: ZK-5521", "DOB: 04/05/2019"),
+        *charges(
+            ("2026-10-14", "DEMO-301", "Image for Testperson's knee", "1", "$140.00"),
+            ("2026-10-14", "DEMO-302", "Ref ZK-5521 born 4/5/2019", "1", "$90.00"),
+            top=200,
+        ),
+        (300, 300, "Balance for Jane"),
+        (450, 300, "$230.00"),
+        (40, 318, "Amount due from Quentin"),
+        (450, 318, "$230.00"),
+    ]
+    text = sent(page)
+    for secret in ("Jane", "Testperson", "5521", "2019", "Quentin"):
+        assert secret not in text
+    assert "[NAME]" in text and "[ID]" in text and "[DOB]" in text
+    assert "Amount due from [NAME]" in flat(text) and "$230.00" in text
 
 
 @pytest.mark.parametrize(
-    "printed",
+    "born",
     [
-        "2026-10-14 18:20 DEMO-102 Emergency visit 1 $1,170.00",
-        "Patient responsibility $652.00",
-        "Total charges 123456.00",
-        "Provider: Example Valley Hospital",
-        "Statement date: 2026-11-05",
-        "Plan name: Gold",
-        "64 slice CT",
+        "1964/07/08",
+        "Jul 08, 1964",
+        "July 8 1964",
+        "08 Jul 1964",
+        "8-Jul-64",
+        "07-08-64",
+        "07.08.1964",
     ],
 )
-def test_billing_text_is_kept(printed: str) -> None:
-    assert " ".join(sent(rows(printed)).split()) == f"1| {printed}"
+def test_a_birth_date_is_not_sent_in_any_format(born: str) -> None:
+    page = rows("Somebody: Jane Testperson", f"Anniversary of arrival: {born}") + charges(ITEM)
+    assert "64" not in sent(page).replace("62704", "")
+
+
+def test_an_amount_that_matches_a_postcode_by_chance_is_kept() -> None:
+    page = rows("Jane Testperson", "12 Maple Court", "Springfield, IL 80257")
+    assert "$802.57" in sent(page + charges((*ITEM[:4], "$802.57")))
+
+
+def test_a_header_line_with_a_date_and_an_amount_is_not_a_row() -> None:
+    stub: list[Text] = [(40, 60, "Jane Testperson"), (250, 60, "2026-10-20"), (450, 60, "$9.00")]
+    assert "Testperson" not in sent(stub + charges(ITEM))
+
+
+def test_text_between_rows_that_is_not_a_section_heading_is_withheld() -> None:
+    page = charges(ITEM) + [(300, 227, "Jane Testperson"), *cells(236, *ITEM)]
+    assert "Testperson" not in sent(page)
+
+
+def test_an_account_balance_is_a_total_not_a_header() -> None:
+    assert "$7.00" in sent(charges(ITEM) + rows("Account balance: $7.00"))
+
+
+def test_headings_sections_and_dates_are_sent() -> None:
+    page = [
+        *rows("Riverbend Clinic"),
+        *cells(100, "Date", "Code", "Description", "Qty", "Amount"),
+        (40, 118, "Radiology"),
+        (40, 136, "Oct 14, 2026"),
+        *cells(154, "", "DEMO-301", "Chest image", "1", "140.00"),
+        (220, 164, "both sides"),
+        *cells(182, "", "DEMO-302", "Chest image", "1", "90.00"),
+    ]
+    result = prepared(page)
+    assert result.text
+    text = flat(result.text.numbered())
+    for part in ("Description Qty Amount", "Radiology", "Oct 14, 2026", "both sides"):
+        assert part in text
+    assert "Riverbend" not in text
+    assert len(result.rows) == 2 and result.date_heading(min(result.rows))
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Foley catheter 3 way",
+        "Blood unit 1",
+        "1 unit 250 mg",
+        "64 slice CT",
+        "Transport of patient",
+        "Give 1 per Dr order",
+    ],
+)
+def test_service_descriptions_are_kept(description: str) -> None:
+    page = charges(("2026-10-14", "DEMO-301", description, "1", "$140.00"))
+    assert description in flat(sent(page))
+
+
+@pytest.mark.parametrize("day", ["07-13-26", "07-13-2026", "13-07-2026", "2026/07/13"])
+def test_masking_keeps_service_dates(day: str) -> None:
+    assert day in sent(charges((day, "DEMO-301", "Chest image", "1", "140.00")))
 
 
 @pytest.mark.parametrize(
     "page",
     [
-        rows("Patient name:", "Jane Testperson"),
-        rows("Patient", "Jane Testperson"),
-        [(40, 60, "Patient:"), (300, 60, "Jane Testperson")],
-        [(40, 60, "Patient name"), (300, 60, "Statement date: 2026-11-05"),
-         (40, 74, "Jane Testperson")],
-        [(40, 60, "Patient Name"), (220, 60, "Date of Birth"), (400, 60, "Account Number"),
-         (40, 74, "Jane Testperson"), (220, 74, "03/04/1985"), (400, 74, "77120")],
-        rows("Jane Testperson", "12 Maple Court", "Springfield, IL 62704"),
+        rows("10/14/2026 DEMO-301 Chest image 1 140.00"),
+        rows("10/14/2026 Chest image 140.00", "10/15/2026 Chest image 140.00"),
+        cells(60, "Date", "", "Description", "", "Amount")
+        + [(40, 80, "see the attached pages for your charges of $5.00 and more")],
     ],
-    ids=["colon below", "bare below", "far right", "beside a field", "table header", "mailing"],
-)  # fmt: skip
-def test_values_away_from_their_label_are_masked(page: list[Text]) -> None:
-    text = sent(page)
-    for secret in ("Jane", "Testperson", "Maple", "1985", "77120"):
-        assert secret not in text
+    ids=["one line with a code", "lines without columns", "heading without rows"],
+)
+def test_an_unrecognised_table_sends_nothing(page: list[Text]) -> None:
+    result = prepared(rows("Patient: Jane Testperson") + page)
+    assert result.text is None
 
 
-def test_a_value_is_found_below_past_another_column() -> None:
-    page: list[Text] = [(40, 60, "Patient name:"), (400, 68, "Page 1"), (40, 76, "Jane Testperson")]
-    assert "Testperson" not in sent(page)
-
-
-def test_a_description_ending_in_a_label_word_hides_nothing_else() -> None:
-    printed = ("Transport of patient", "Blood count panel")
-    text = sent(rows(*printed))
-    assert all(line in " ".join(text.split()) for line in printed)
-
-
-def test_a_masked_name_is_masked_everywhere_on_every_page() -> None:
-    text = sent(rows("Patient: Jane Testperson"), rows("Statement for TESTPERSON, Jane"))
-    assert "jane" not in text.lower() and "testperson" not in text.lower()
-
-
-def test_the_account_number_reaches_the_output_but_not_the_model() -> None:
-    pdf = make_pdf(rows("Account: QX-5521", "Ref QX-5521", "2026-10-20 $5.00"))
-    data = {
-        "accountNumber": {"value": "[ACCOUNT_1]", "cites": [1]},
-        "statementDate": {"value": "2026-10-20", "cites": [3]},
-        "lines": [],
-        "totals": {
-            "charges": {"value": "$5.00", "cites": [3]},
-            "patientDue": {"value": "$5.00", "cites": [3]},
-        },
-    }
-    provider = FakeProvider(json.dumps(data))
-    result = extract_bill(pdf, provider)
-    assert "5521" not in provider.sent
-    assert result.bill and result.bill.accountNumber == "QX-5521"
-
-
-@pytest.mark.parametrize("token", ["[ACCOUNT_9]", "[NAME]", "QX-5521"])
-def test_a_wrong_placeholder_is_not_restored(token: str) -> None:
-    data = {"accountNumber": {"value": token, "cites": [1]}, "lines": [], "totals": {}}
-    result = extract_bill(make_pdf(rows("Account: QX-5521")), FakeProvider(json.dumps(data)))
-    assert "/bill/accountNumber" in {field.path for field in result.unclear}
-
-
-def test_masked_text_cannot_be_made_by_hand() -> None:
-    lines = read_pdf(make_pdf(rows("Patient: Jane Testperson")))
+def test_table_text_cannot_be_made_by_hand() -> None:
     with pytest.raises(TypeError):
-        MaskedText(lines, {}, object())
-    assert "Testperson" not in mask(lines).numbered()
+        TableText(parse(make_pdf(rows("Patient: Jane Testperson"))), object())
+
+
+@pytest.mark.parametrize(
+    ("printed", "account"),
+    [
+        ("Account: QX-5521", "QX-5521"),
+        ("Visit number: QX-5521", "QX-5521"),
+        ("A/C: QX-5521", "QX-5521"),
+        ("Please quote: QX-5521", "QX-5521"),
+        ("Invoice no. QX-5521", "QX-5521"),
+        ("Account: QX-5521   Account: QX-9999", None),
+        ("Ledger QX-5521", None),
+    ],
+)
+def test_the_account_number_is_read_locally_or_not_at_all(
+    printed: str, account: str | None
+) -> None:
+    result = prepared(rows(printed) + charges(ITEM))
+    assert result.header.account == account
+    assert result.text and "QX" not in result.text.numbered()
+
+
+@pytest.mark.parametrize(
+    ("printed", "day"),
+    [
+        ("Statement date: 03 May 2026", "2026-05-03"),
+        ("Issued: 05-23-26", "2026-05-23"),
+        ("Printed: 04.05.2026", None),
+        ("Due date: 2026-05-03", None),
+    ],
+)
+def test_the_statement_date_is_read_locally_or_not_at_all(printed: str, day: str | None) -> None:
+    found = prepared(rows(printed) + charges(ITEM)).header.statement_date
+    assert (found.isoformat() if found else None) == day
+
+
+def test_organisation_names_are_read_locally() -> None:
+    page = rows("Riverbend Family Clinic", "Northern Mutual Benefits") + charges(
+        ("2026-10-14", "", "Medical supplies", "1", "$5.00")
+    )
+    header = prepared(page).header
+    assert header.provider == "Riverbend Family Clinic"
+    assert header.plan == "Northern Mutual Benefits"
+    two = rows("Riverbend Clinic", "Lakeside Clinic") + charges(ITEM)
+    assert prepared(two).header.provider is None
