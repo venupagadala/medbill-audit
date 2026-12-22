@@ -46,7 +46,10 @@ The checks exist only in Python. The main pipeline and the agent call the same f
 3. Python claims the job with a time-limited lease, and records an event at each step.
 4. Results are saved under a key made from the job and step, so a retry replaces them rather than duplicating them.
 5. If Python stops, the lease expires. The sweeper asks Go to wake Python again.
-6. After three failed attempts, the job is marked `failed` with a reason the user can understand.
+6. A temporary problem, such as a busy model, puts the job back in the queue. It is tried again after 1 minute, then after 5. A permanent one fails at once.
+7. After three failed attempts, the job is marked `failed` with a reason the user can understand. The user can then retry, which repeats the step that failed.
+
+A sample with a `results.json` file skips all of this: Go saves those results with the new case, without a job. `make generate` computes the file with the same Python code, from saved model replies, and `make verify` fails when it is out of date.
 
 ### Locking rule for the Python worker
 

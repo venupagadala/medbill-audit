@@ -139,7 +139,9 @@ make dev-api
 make dev-web
 ```
 
-After changing `contracts/openapi.yaml` or a sample's `source.json`, run `make generate`.
+After changing `contracts/openapi.yaml`, a sample's `source.json`, or how bills are read or checked, run `make generate`. The last one updates each sample's `results.json`.
+
+Cases made from the samples use those saved results. `make dev-ai`, which needs `GEMINI_API_KEY`, is only for bills without them.
 
 | Folder | Contents |
 |---|---|
