@@ -15,10 +15,13 @@ from medbill_ai.codeset import Rule
 from medbill_ai.lines import (
     check_run,
     count,
+    credit_reasons,
+    may_be_credited,
     modifiers,
     money,
-    reversed_ids,
+    reversals,
     rows_missing,
+    skipped_reasons,
     unread_values,
 )
 
@@ -48,19 +51,24 @@ def check_conflicts(
     lines: list[BillLine], rules: list[Rule], unclear: list[UnclearField]
 ) -> tuple[CheckRun, list[Finding]]:
     unread = unread_values([line.id for line in lines], unclear)
-    taken_back = reversed_ids(lines, unread)
+    credits = reversals(lines, unread)
     billed: list[tuple[date, str, BillLine]] = []
-    judged = skipped = 0
+    judged = unreadable = missing = 0
     for line in lines:
         bad = unread.get(line.id, set())
         day = None if "serviceDate" in bad else line.serviceDate
         code = None if "code" in bad else line.code
         cents = None if "chargeCents" in bad else line.chargeCents
+        if line.id in credits.unmatchable:
+            continue
         # Only what is still charged for can be charged twice over.
-        if line.id in taken_back or (cents is not None and cents <= 0):
+        if line.id in credits.taken_back or (cents is not None and cents <= 0):
             judged += 1
         elif day is None or code is None or cents is None:
-            skipped += 1
+            if bad & {"serviceDate", "code", "chargeCents"}:
+                unreadable += 1
+            else:
+                missing += 1
         else:
             judged += 1
             billed.append((day, code, line))
@@ -68,6 +76,7 @@ def check_conflicts(
     findings: list[Finding] = []
     questioned: set[str] = set()  # So that no charge is counted in two findings.
     unsure: set[str] = set()
+    held: set[str] = set()
     for rule in rules:
         for day in sorted({day for day, _, _ in billed if rule.in_force(day)}):
             sides = [
@@ -91,13 +100,22 @@ def check_conflicts(
                 sides = [[line for line in side if line.id not in unknown] for side in sides]
             main, included = sides
             included = [line for line in included if line.id not in questioned]
+            if main:
+                credited = {
+                    line.id for line in included if may_be_credited(line, credits.unapplied, unread)
+                }
+                held |= credited
+                included = [line for line in included if line.id not in credited]
             if main and included:
                 questioned.update(line.id for line in included)
                 findings.append(_finding(rule, day, main, included))
 
-    reasons = []
-    if skipped:
-        reasons.append(f"Could not check {count(skipped, 'line')} with no readable date or code")
+    reasons = skipped_reasons(unreadable, missing, "date, code or amount")
+    reasons += credit_reasons(credits.unmatchable)
+    if held:
+        reasons.append(
+            f"Did not flag {count(len(held), 'charge')} that a credit on the bill may belong to"
+        )
     if unsure:
         reasons.append(f"Could not read the modifiers of {count(len(unsure), 'line')}")
     if rows_missing(unclear):

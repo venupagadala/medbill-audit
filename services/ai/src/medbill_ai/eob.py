@@ -21,7 +21,7 @@ from medbill_contracts.models import (
 from medbill_ai.lines import (
     check_run,
     money,
-    reversed_ids,
+    reversals,
     rows_missing,
     unread_values,
     words,
@@ -37,7 +37,7 @@ def _name(provider: str | None) -> list[str]:
 def _bill_services(bill: Bill, unclear: list[UnclearField]) -> tuple[list[Service], bool]:
     """The charges still standing, and whether every line could be read."""
     unread = unread_values([line.id for line in bill.lines], unclear)
-    taken_back = reversed_ids(bill.lines, unread)
+    taken_back = reversals(bill.lines, unread).taken_back
     services, whole = [], not rows_missing(unclear)
     for line in bill.lines:
         bad = unread.get(line.id, set())

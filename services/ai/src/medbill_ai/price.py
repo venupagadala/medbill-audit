@@ -9,7 +9,17 @@ from medbill_contracts.models import (
     UnclearField,
 )
 
-from medbill_ai.lines import check_run, count, money, reversed_ids, rows_missing, unread_values
+from medbill_ai.lines import (
+    check_run,
+    count,
+    credit_reasons,
+    may_be_credited,
+    money,
+    reversals,
+    rows_missing,
+    skipped_reasons,
+    unread_values,
+)
 
 TIMES_REFERENCE = 3
 
@@ -35,33 +45,43 @@ def check_prices(
     lines: list[BillLine], prices: dict[str, int], unclear: list[UnclearField]
 ) -> tuple[CheckRun, list[Finding]]:
     unread = unread_values([line.id for line in lines], unclear)
-    taken_back = reversed_ids(lines, unread)
+    credits = reversals(lines, unread)
     findings: list[Finding] = []
-    judged = unpriced = unreadable = 0
+    judged = unpriced = held = unreadable = missing = 0
     for line in lines:
         bad = unread.get(line.id, set())
         cents = None if "chargeCents" in bad else line.chargeCents
         units = None if "units" in bad else line.units
         code = None if "code" in bad else line.code
+        if line.id in credits.unmatchable:
+            continue
         # A credit, a free line or a charge that was taken back cannot be too high.
-        if line.id in taken_back or (cents is not None and cents <= 0):
+        if line.id in credits.taken_back or (cents is not None and cents <= 0):
             judged += 1
-        elif cents is None or "code" in bad:
-            unreadable += 1
-        elif code is None or code not in prices:
+        elif cents is not None and "code" not in bad and (code is None or code not in prices):
             unpriced += 1
-        elif units is None:
-            unreadable += 1
+        elif cents is None or code is None or units is None:
+            if bad & {"code", "units", "chargeCents"}:
+                unreadable += 1
+            else:
+                missing += 1
         else:
             judged += 1
             if cents > TIMES_REFERENCE * prices[code] * units:
-                findings.append(_finding(line, cents, units, prices[code]))
+                if may_be_credited(line, credits.unapplied, unread):
+                    held += 1
+                else:
+                    findings.append(_finding(line, cents, units, prices[code]))
 
     reasons = []
     if unpriced:
         reasons.append(f"Skipped {count(unpriced, 'line')} with no reference price")
-    if unreadable:
-        reasons.append(f"Could not read enough of {count(unreadable, 'line')}")
+    reasons += skipped_reasons(unreadable, missing, "code, units or amount")
+    reasons += credit_reasons(credits.unmatchable)
+    if held:
+        reasons.append(
+            f"Did not flag {count(held, 'high charge')} that a credit on the bill may belong to"
+        )
     if rows_missing(unclear):
         reasons.append("Some lines of the bill could not be read")
     if not judged:

@@ -123,3 +123,40 @@ def test_nothing_to_judge_does_not_run_and_omitted_rows_are_partial() -> None:
     assert judged([]) == ("not_run", [])
     assert judged([line(1, code=None)]) == ("not_run", [])
     assert judged(pair(), unclear=unread("/bill/lines/-"))[0] == "partial"
+
+
+def with_credit(**changes: object) -> list[BillLine]:
+    return [*pair(), line(3, **{"code": "B", "chargeCents": -900, **changes})]
+
+
+@pytest.mark.parametrize("field", ["units", "code", "modifiers"])
+def test_a_charge_that_an_unreadable_credit_may_belong_to_is_not_questioned(field: str) -> None:
+    unclear = unread(f"/bill/lines/2/{field}")
+    assert judged(with_credit(**{field: None}), unclear=unclear) == ("partial", [])
+
+
+def test_an_unread_description_does_not_stop_a_reversal() -> None:
+    unclear = unread("/bill/lines/2/description")
+    assert judged(with_credit(description=None), unclear=unclear) == NOTHING
+
+
+def test_a_partial_credit_holds_back_the_included_charge() -> None:
+    run, findings = check_conflicts(with_credit(chargeCents=-800), [rule("A", "B")], [])
+    assert (run.status, findings) == ("partial", [])
+    assert run.reason == "Did not flag 1 charge that a credit on the bill may belong to"
+
+
+@pytest.mark.parametrize("change", [{"code": "A"}, {"serviceDate": "2026-10-15"}])
+def test_a_credit_that_cannot_be_the_included_charge_changes_nothing(
+    change: dict[str, object],
+) -> None:
+    assert judged(with_credit(chargeCents=-1, **change)) == FOUND
+
+
+def test_reasons_name_the_amount_and_tell_missing_from_unread() -> None:
+    lines = pair(chargeCents=None)
+    absent, _ = check_conflicts(lines, [rule("A", "B")], [])
+    unclear = unread("/bill/lines/1/chargeCents")
+    unreadable, _ = check_conflicts(lines, [rule("A", "B")], unclear)
+    assert absent.reason == "The date, code or amount is missing on 1 line"
+    assert unreadable.reason == "Could not read the date, code or amount of 1 line"

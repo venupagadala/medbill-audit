@@ -69,19 +69,75 @@ def key(line: BillLine) -> Key | None:
     )
 
 
-def reversed_ids(lines: Sequence[BillLine], unread: dict[str, set[str]]) -> set[str]:
-    """Charges that a negative line with the same details takes back, one for each."""
+_REVERSAL_VALUES = {"serviceDate", "code", "modifiers", "units", "chargeCents"}
+
+
+@dataclass(frozen=True)
+class Reversals:
+    taken_back: set[str]  # Charges that a credit reverses exactly, one for each.
+    unapplied: list[BillLine]  # Credits that reverse no charge exactly.
+    unmatchable: set[str]  # Those among them lacking a value needed to compare them.
+
+
+def reversals(lines: Sequence[BillLine], unread: dict[str, set[str]]) -> Reversals:
+    """Match each negative line to a charge with the same details, whatever the time."""
     charges: defaultdict[Key, list[str]] = defaultdict(list)
     credits = []
     for line in lines:
-        found = None if line.id in unread else key(line)
-        if found is None:
+        bad = unread.get(line.id, set())
+        # A description is compared only when there is no code.
+        compared = _REVERSAL_VALUES if line.code else _REVERSAL_VALUES | {"description"}
+        found = None if bad & compared else key(line)
+        match = replace(found, time=None) if found else None
+        cents = None if "chargeCents" in bad else line.chargeCents
+        if cents is not None and cents < 0:
+            credits.append((line, match))
+        elif cents and match:
+            charges[match].append(line.id)
+
+    result = Reversals(set(), [], set())
+    for credit, match in credits:
+        if match and charges[match]:
+            result.taken_back.add(charges[match].pop())
             continue
-        if (line.chargeCents or 0) > 0:
-            charges[replace(found, time=None)].append(line.id)
-        else:
-            credits.append(replace(found, time=None))
-    return {charges[credit].pop() for credit in credits if charges[credit]}
+        result.unapplied.append(credit)
+        if match is None:
+            result.unmatchable.add(credit.id)
+    return result
+
+
+def may_be_credited(
+    charge: BillLine, credits: Sequence[BillLine], unread: dict[str, set[str]]
+) -> bool:
+    """Whether one of the credits could belong to the charge: nothing known says otherwise."""
+
+    def differ(credit: BillLine, name: str) -> bool:
+        first, second = (
+            None if name in unread.get(line.id, set()) else getattr(line, name)
+            for line in (charge, credit)
+        )
+        return first is not None and second is not None and first != second
+
+    return any(not (differ(credit, "code") or differ(credit, "serviceDate")) for credit in credits)
+
+
+def skipped_reasons(unread: int, missing: int, values: str) -> list[str]:
+    """Why lines could not be checked, telling unread values from absent ones."""
+    reasons = []
+    if unread:
+        reasons.append(f"Could not read the {values} of {count(unread, 'line')}")
+    if missing:
+        reasons.append(f"The {values} is missing on {count(missing, 'line')}")
+    return reasons
+
+
+def credit_reasons(unmatchable: set[str]) -> list[str]:
+    if not unmatchable:
+        return []
+    return [
+        f"Could not check {count(len(unmatchable), 'credit')}: "
+        "a value is missing or could not be read"
+    ]
 
 
 def money(cents: int) -> str:

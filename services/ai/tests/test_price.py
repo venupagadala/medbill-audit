@@ -65,3 +65,73 @@ def test_a_reversed_charge_is_not_flagged_and_only_one_copy_is_taken_back() -> N
 
 def test_omitted_rows_make_it_partial() -> None:
     assert judged(line(1), unclear=unread("/bill/lines/-"))[0] == "partial"
+
+
+HIGH = {"chargeCents": 14000}
+UNAPPLIED = "credit on the bill may belong to"
+
+
+def credit(**changes: object) -> BillLine:
+    return line(2, **{"chargeCents": -14000, **changes})
+
+
+@pytest.mark.parametrize(
+    ("number", "field"), [(1, "description"), (1, "serviceTime"), (2, "description")]
+)
+def test_an_unread_value_that_is_not_compared_does_not_stop_a_reversal(
+    number: int, field: str
+) -> None:
+    lines = [line(1), credit()]
+    setattr(lines[number - 1], field, None)
+    status, flagged, _ = judged(*lines, unclear=unread(f"/bill/lines/{number - 1}/{field}"))
+    assert (status, flagged) == ("completed", [])
+
+
+def test_a_reversal_ignores_the_time() -> None:
+    assert judged(line(1), credit(serviceTime="08:00"))[1] == []
+
+
+@pytest.mark.parametrize("field", ["units", "code", "serviceDate", "modifiers"])
+def test_a_charge_that_an_unreadable_credit_may_belong_to_is_not_flagged(field: str) -> None:
+    status, flagged, reason = judged(
+        line(1), credit(**{field: None}), unclear=unread(f"/bill/lines/1/{field}")
+    )
+    assert (status, flagged) == ("partial", [])
+    assert reason and UNAPPLIED in reason
+
+
+def test_a_description_is_compared_when_there_is_no_code() -> None:
+    lines = [line(1, code=None), credit(code=None)]
+    assert judged(*lines) == ("completed", [], None)
+    reason = judged(*lines, unclear=unread("/bill/lines/1/description"))[2]
+    assert reason and "Could not check 1 credit" in reason
+
+
+def test_a_partial_credit_holds_back_the_charge() -> None:
+    status, flagged, reason = judged(line(1), credit(chargeCents=-6000))
+    assert (status, flagged) == ("partial", []) and reason and UNAPPLIED in reason
+
+
+@pytest.mark.parametrize("change", [{"code": "DEMO-302"}, {"serviceDate": "2026-10-15"}])
+def test_a_credit_for_something_else_holds_back_nothing(change: dict[str, object]) -> None:
+    assert judged(line(1), credit(chargeCents=-1, **change)) == ("completed", ["bill-1"], None)
+
+
+def test_a_bill_of_only_an_unreadable_credit_is_not_completed() -> None:
+    status, _, reason = judged(
+        credit(code=None, units=None), unclear=unread("/bill/lines/0/code", "/bill/lines/0/units")
+    )
+    assert status == "not_run" and reason and "credit" in reason
+
+
+def test_reasons_tell_missing_from_unread() -> None:
+    assert (
+        judged(line(1), line(2, units=None))[2] == "The code, units or amount is missing on 1 line"
+    )
+    assert judged(line(1), line(2, units=None), unclear=unread("/bill/lines/1/units"))[2] == (
+        "Could not read the code, units or amount of 1 line"
+    )
+
+
+def test_an_unread_value_on_the_statement_is_not_one_on_the_bill() -> None:
+    assert judged(line(1), unclear=unread("/eob/lines/0/code")) == ("completed", ["bill-1"], None)
