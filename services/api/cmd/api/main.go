@@ -30,6 +30,10 @@ const (
 	statementTimeout = "5s"
 	shutdownTimeout  = 10 * time.Second
 	minSecretLength  = 32
+	// Limits on new sessions when hosted. The total also bounds how much visitors
+	// can store: sessions last 7 days and the free database holds 500 MB.
+	sessionsPerVisitorHourly = 10
+	sessionsDaily            = 200
 )
 
 // Secrets written in this public repository for local use.
@@ -56,7 +60,8 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSettings(env, config.ConnConfig); err != nil {
+	hosted, err := checkSettings(env, config.ConnConfig)
+	if err != nil {
 		return err
 	}
 
@@ -87,6 +92,7 @@ func run(log *slog.Logger) error {
 			SweepSecret: env["SWEEP_SECRET"],
 			Waker:       waker,
 			Log:         log,
+			Sessions:    sessionLimits(hosted),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -110,12 +116,23 @@ func run(log *slog.Logger) error {
 	}
 }
 
-// checkSettings refuses values that are unsafe. Its errors name the variable and
+func sessionLimits(hosted bool) httpapi.SessionLimits {
+	if !hosted {
+		return httpapi.SessionLimits{}
+	}
+	return httpapi.SessionLimits{
+		PerVisitorHourly: sessionsPerVisitorHourly,
+		TotalDaily:       sessionsDaily,
+		BehindCloudflare: os.Getenv("RENDER") == "true", // Render sets it.
+	}
+}
+
+// checkSettings refuses values that are unsafe, and reports whether any address is
+// on another machine. Its errors name the variable and
 // never its value.
-func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
+func checkSettings(env map[string]string, database *pgx.ConnConfig) (hosted bool, err error) {
 	// The first attempt and every fallback: with sslmode "prefer" or "allow" one of
 	// them is not encrypted.
-	hosted := false
 	attempts := append([]*pgconn.FallbackConfig{{Host: database.Host, TLSConfig: database.TLSConfig}},
 		database.Fallbacks...)
 	for _, attempt := range attempts {
@@ -123,7 +140,7 @@ func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
 			hosted = true
 			// pgx skips its own check for every mode below verify-full.
 			if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify {
-				return errors.New("DATABASE_URL must use sslmode=verify-full when it is not local")
+				return false, errors.New("DATABASE_URL must use sslmode=verify-full when it is not local")
 			}
 		}
 	}
@@ -131,27 +148,27 @@ func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
 		u, err := url.Parse(env[name])
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 			env[name] != u.Scheme+"://"+u.Host {
-			return fmt.Errorf("%s must look like https://host[:port], with no path", name)
+			return false, fmt.Errorf("%s must look like https://host[:port], with no path", name)
 		}
 		if !isLocal(u.Hostname()) {
 			hosted = true
 			if u.Scheme != "https" {
-				return fmt.Errorf("%s must use https when it is not local", name)
+				return false, fmt.Errorf("%s must use https when it is not local", name)
 			}
 		}
 	}
 	for _, name := range []string{"AI_WAKE_SECRET", "SWEEP_SECRET"} {
 		if len(env[name]) < minSecretLength {
-			return fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
+			return false, fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
 		}
 		if hosted && slices.Contains(publishedSecrets, env[name]) {
-			return fmt.Errorf("%s is a published placeholder; set a random value", name)
+			return false, fmt.Errorf("%s is a published placeholder; set a random value", name)
 		}
 	}
 	if env["AI_WAKE_SECRET"] == env["SWEEP_SECRET"] {
-		return errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
+		return false, errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
 	}
-	return nil
+	return hosted, nil
 }
 
 // isLocal reports whether a host is this machine. A path is a Unix socket.

@@ -57,6 +57,7 @@ type testAPI struct {
 	waker   *Waker
 	samples []Sample // shared with the handlers
 	results *results // the first sample's, taken out of samples
+	config  Config   // what handler was built with
 }
 
 // newAPI serves the real handlers over a fresh database and a fake AI service.
@@ -97,10 +98,11 @@ func newAPI(t *testing.T, ai ...http.HandlerFunc) *testAPI {
 	for i := range samples {
 		samples[i].results = nil
 	}
-	a.handler = New(Config{
+	a.config = Config{
 		DB: db, Samples: samples, Documents: root.FS(), WebOrigin: webOrigin,
 		SweepSecret: sweepSecret, Waker: a.waker, Log: log,
-	})
+	}
+	a.handler = New(a.config)
 	return a
 }
 
@@ -234,7 +236,7 @@ func TestARequestGivesUpWhenTheDatabaseIsStuck(t *testing.T) {
 
 func TestAPanicIsLoggedByTypeAndRouteOnly(t *testing.T) {
 	logs := &logBuffer{}
-	s := &Server{Config{Log: slog.New(slog.NewJSONHandler(logs, nil))}}
+	s := &Server{Config: Config{Log: slog.New(slog.NewJSONHandler(logs, nil))}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /boom/{id}", func(http.ResponseWriter, *http.Request) { panic("MARKER-VALUE") })
 	response := httptest.NewRecorder()

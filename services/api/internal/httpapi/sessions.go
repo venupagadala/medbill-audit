@@ -66,15 +66,25 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request) {
 	_, _ = rand.Read(random) // never fails
 	token := base64.RawURLEncoding.EncodeToString(random)
 
-	session := contract.Session{Token: token}
-	err := s.DB.QueryRow(r.Context(),
-		`INSERT INTO app.sessions (token_hash, expires_at) VALUES ($1, now() + $2::interval) RETURNING expires_at`,
-		hashToken(token), sessionLifetime).Scan(&session.ExpiresAt)
-	if err != nil {
-		s.fail(w, "create session", err)
-		return
+	release := func() {}
+	if s.visitors != nil {
+		var ok bool
+		if release, ok = s.visitors.reserve(visitorAddress(r, s.Sessions.BehindCloudflare)); !ok {
+			writeSessionLimit(w)
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, session)
+	session := contract.Session{Token: token}
+	switch created, err := s.insertSession(r.Context(), token, &session); {
+	case err != nil:
+		release()
+		s.fail(w, "create session", err)
+	case !created:
+		release()
+		writeSessionLimit(w)
+	default:
+		writeJSON(w, http.StatusCreated, session)
+	}
 }
 
 func bearerToken(r *http.Request) (string, bool) {

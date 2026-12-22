@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/venupagadala/medbill-audit/services/api/internal/httpapi"
 	"github.com/venupagadala/medbill-audit/services/api/internal/testdb"
 )
 
@@ -165,7 +166,10 @@ func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkSettings(env, config.ConnConfig)
+			hosted, err := checkSettings(env, config.ConnConfig)
+			if err == nil && hosted != (tt.variable == "hosted") {
+				t.Fatalf("hosted = %v", hosted)
+			}
 			if (tt.refused == "" && err != nil) || (tt.refused != "" && (err == nil || !strings.Contains(err.Error(), tt.refused))) {
 				t.Fatalf("got %v", err)
 			}
@@ -301,5 +305,22 @@ func TestRunningServiceFromSessionToDeletedCase(t *testing.T) {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("the logs contain %q: %s", secret, logs.String())
 		}
+	}
+}
+
+// Local tests create many sessions from one address; a hosted service must not let anyone.
+func TestSessionsAreLimitedWhenHosted(t *testing.T) {
+	t.Setenv("RENDER", "")
+	if got := sessionLimits(false); got != (httpapi.SessionLimits{}) {
+		t.Fatalf("local: got %+v", got)
+	}
+	want := httpapi.SessionLimits{PerVisitorHourly: 10, TotalDaily: 200}
+	if got := sessionLimits(true); got != want {
+		t.Fatalf("hosted elsewhere: got %+v", got)
+	}
+	t.Setenv("RENDER", "true")
+	want.BehindCloudflare = true
+	if got := sessionLimits(true); got != want {
+		t.Fatalf("hosted on Render: got %+v", got)
 	}
 }

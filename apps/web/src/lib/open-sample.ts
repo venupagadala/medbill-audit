@@ -15,8 +15,10 @@ export async function openSample(baseUrl: string, sampleId: string): Promise<Ope
       if (result !== "unauthorized") return result;
       forgetToken();
     }
-    const { data: session } = await apiClient(baseUrl).POST("/v1/sessions", { signal });
-    if (!session) return { problem: "unreachable" };
+    const { data: session, error } = await apiClient(baseUrl).POST("/v1/sessions", { signal });
+    if (!session) {
+      return { problem: error?.code === "too_many_requests" ? error.code : "unreachable" };
+    }
     saveToken(session.token);
     const result = await createCase(baseUrl, session.token, sampleId, signal);
     return result === "unauthorized" ? { problem: "unreachable" } : result;
