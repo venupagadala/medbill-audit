@@ -27,11 +27,13 @@ def environment(name: str) -> dict[str, Any]:
     }
 
 
-def test_both_services_are_free_and_deploy_only_after_the_checks_pass() -> None:
+# Not "checksPass": the check of the live site is itself a check on the commit, and waits
+# for the deployment. The host would wait for it in turn, and neither would ever finish.
+def test_both_services_are_free_and_deploy_on_every_commit_to_main() -> None:
     assert set(services()) == {"medbill-api", "medbill-ai"}
     for service in services().values():
         assert (service["type"], service["plan"]) == ("web", "free")
-        assert service["autoDeployTrigger"] == "checksPass"
+        assert service["autoDeployTrigger"] == "commit"
         assert service["healthCheckPath"] == "/healthz"
         # The whole repository is needed at run time: the samples and data/codeset/.
         assert "rootDir" not in service
@@ -90,11 +92,7 @@ def test_the_sweep_runs_on_a_schedule_and_lets_the_api_sleep() -> None:
     assert "https://" in script  # The secret is not sent in the clear.
 
 
-def test_the_check_runs_after_the_checks_on_main_pass() -> None:
+def test_the_check_runs_on_every_commit_to_main_as_the_hosts_deploy_it() -> None:
     triggers = load(".github/workflows/check-live.yml")[True]
-    assert triggers["workflow_run"] == {
-        "workflows": ["verify"],
-        "types": ["completed"],
-        "branches": ["main"],
-    }
+    assert triggers["push"] == {"branches": ["main"]}
     assert "workflow_dispatch" in triggers

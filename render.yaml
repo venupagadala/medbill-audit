@@ -10,8 +10,9 @@ services:
     runtime: go
     plan: free
     region: oregon
-    # Deploy only commits whose checks passed.
-    autoDeployTrigger: checksPass
+    # Every commit on main, which only a reviewed pull request can add. Not "checksPass": the
+    # check of the live site is a check on the same commit, so each would wait for the other.
+    autoDeployTrigger: commit
     buildCommand: cd services/api && go build -trimpath -o ../../bin/api ./cmd/api
     startCommand: ./bin/api
     healthCheckPath: /healthz
@@ -35,7 +36,7 @@ services:
     runtime: python
     plan: free
     region: oregon
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: commit
     buildCommand: uv sync --locked --no-dev --package medbill-ai
     startCommand: uv run --no-sync python -m medbill_ai.main
     healthCheckPath: /healthz

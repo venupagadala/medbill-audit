@@ -90,7 +90,7 @@ gh workflow run sweep
 gh workflow run "check live"
 ```
 
-From then on, **check live** runs by itself when the checks on `main` pass, waits until all three services run the new commit, and then checks them.
+From then on, every commit on `main` is deployed by Render and Vercel, and **check live** runs by itself: it waits up to 20 minutes until all three services run the new commit, then checks them. The hosts do not wait for the checks on `main`, so keep `verify` required on pull requests.
 
 ### 5. Once, on the first deployment and after a change of host
 
