@@ -199,3 +199,26 @@ def test_an_unread_line_keeps_other_services_from_being_assumed() -> None:
     statement = eob(eob_line(1, serviceDate="2026-01-01"))
     result = judged(a_bill, statement, unread("/bill/lines/1/chargeCents"))
     assert result == ("partial", [("low", 2000)])
+
+
+@pytest.mark.parametrize(("matching", "status"), [(2, "partial"), (1, "not_run")])
+def test_under_another_name_half_the_longer_list_must_match(matching: int, status: str) -> None:
+    a_bill = bill(line(1, chargeCents=100), line(2, chargeCents=200), provider="Valley Hospital")
+    amounts = [100, 200][:matching] + [900, 901, 902, 903][: 4 - matching]
+    lines = [eob_line(n, billedCents=cents) for n, cents in enumerate(amounts, 1)]
+    statement = eob(*lines, provider="Lakeside Imaging")
+    assert judged(a_bill, statement)[0] == status
+
+
+def test_under_another_name_totals_alone_are_not_compared() -> None:
+    a_bill = bill(provider="Valley Hospital")
+    assert judged(a_bill, eob(provider="Lakeside Imaging")) == ("not_run", [])
+
+
+def test_a_date_that_nets_to_nothing_does_not_count_as_agreeing() -> None:
+    a_bill = bill(
+        line(1),
+        line(2, serviceDate="2026-10-15", chargeCents=900),
+        line(3, serviceDate="2026-10-15", chargeCents=-900),
+    )
+    assert judged(a_bill, eob(eob_line(1, billedCents=999))) == ("not_run", [])

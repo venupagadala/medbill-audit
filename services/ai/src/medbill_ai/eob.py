@@ -117,7 +117,8 @@ def check_eob(
     same = whole and 0 < paired == len(charged) == len(covered)
     names = _name(bill.provider), _name(eob.provider)
     other_provider = all(names) and names[0] != names[1]
-    if other_provider and not paired:
+    # Under another name, only a statement that largely lists the same services is compared.
+    if other_provider and (not paired or 2 * paired < max(len(charged), len(covered))):
         return not_run("The insurance statement names a different provider")
     # One side may group into one row what the other lists line by line.
     if whole and charged and covered and not paired and not _a_date_agrees(bill, eob):
