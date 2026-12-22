@@ -19,7 +19,7 @@ Medical bills contain names, addresses, birth dates, account numbers and health 
 Acceptable only while every document is fictional:
 
 - A heading word is sent only if it is on the fixed list of billing words. A name that is also such a word, for example Fee or Day, can be sent if it stands where a heading would.
-- Patient details are recognised in English only, by their labels and their form. A name that is not recognised can be stored in a description, or as the provider or plan when it stands without a label above the charges beside a word such as Health or Medical.
+- Patient details are recognised in English only, by their labels and their form. A name that is not recognised can be stored in a description, or as the provider or plan when it stands without a label above the charges beside a word such as Health or Medical. A name printed after "Plan:" or "Insurer:" can be stored too.
 - A two-letter modifier or an all-digit code written inside a description is not noticed.
 - Text that is hidden under a shape, clipped or close to the colour of its background is read like any other.
 
