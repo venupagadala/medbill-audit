@@ -1,0 +1,310 @@
+// Loading and opening the sample from the home page, in every state.
+import type { Page, Route } from "@playwright/test";
+import { SAMPLE_AREA_ID } from "../src/lib/focus";
+import { WEB_URL } from "../playwright.config";
+import { CASES_URL, DESKTOP, HEADLINE, openButtons, SAMPLE, SAMPLES_URL } from "./home-page";
+import { expect, expectAccessible, PHONE, sampleButton, test } from "./support";
+
+const CORS = { "Access-Control-Allow-Origin": WEB_URL };
+const NOT_LOADED = "The sample bill could not be loaded because the service did not answer.";
+const NOT_OPENED = "The bill could not be opened because the service did not answer.";
+const OFFLINE = "You seem to be offline. Connect to the internet, then try again.";
+const TOO_MANY = "You have opened many bills today. Please come back tomorrow.";
+const CASE_LIMIT = "as many bills as one private session allows";
+const WAKING = "may be waking up. That takes about a minute.";
+
+const PLACES = ["sample", "header", "end"] as const;
+type Place = (typeof PLACES)[number];
+
+const area = (page: Page) => page.locator(`#${SAMPLE_AREA_ID}`);
+const tryAgain = (page: Page) => page.getByRole("button", { name: "Try again" });
+const alert = (page: Page, text: string) => page.getByRole("alert").filter({ hasText: text });
+const headerButton = (page: Page) =>
+  // Behind the closed menu of a phone, it is hidden.
+  page.getByRole("banner").getByRole("button", { name: /^(Try the sample|Opening the bill…)/, includeHidden: true });
+
+const button = (page: Page, place: Place) =>
+  ({
+    sample: area(page).getByRole("button").first(),
+    header: headerButton(page),
+    end: page.locator("#sample-end").getByRole("button").first(),
+  })[place];
+
+/** Presses the button of one place, first opening the phone's menu when it is in there. */
+async function press(page: Page, place: Place) {
+  const menu = page.getByRole("button", { name: "Menu" });
+  if (place === "header" && (await menu.isVisible())) await menu.click();
+  await button(page, place).click();
+}
+
+/** Holds every request to an address until the returned function is called. */
+async function hold(page: Page, url: string) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let count = 0;
+  await page.route(url, async (route: Route) => {
+    count++;
+    await held;
+    await route.continue();
+  });
+  return { release, count: () => count };
+}
+
+const billTop = (page: Page) =>
+  page.locator(".bill-sheet").evaluate((bill) => bill.getBoundingClientRect().top + scrollY);
+
+for (const size of [PHONE, DESKTOP]) {
+  test(`the sample can be opened from the first screen at ${size.width} px`, async ({ page, openCase }) => {
+    await page.setViewportSize(size);
+    await page.goto(WEB_URL);
+    await expect(page).toHaveTitle("medbill-audit: see what to question on a hospital bill");
+    await expect(sampleButton(page)).toHaveAccessibleName(`Check the sample bill: ${SAMPLE}`);
+    for (const part of [
+      page.getByRole("heading", { level: 1, name: HEADLINE }),
+      page.getByText("medbill-audit looks for possible errors"),
+      sampleButton(page),
+    ]) {
+      await expect(part).toBeInViewport({ ratio: 1 });
+    }
+    await openCase();
+    await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  });
+
+  test(`nothing moves as the sample loads, wakes and arrives at ${size.width} px`, async ({ page }) => {
+    await page.clock.install();
+    const samples = await hold(page, SAMPLES_URL);
+    await page.setViewportSize(size);
+    await page.goto(WEB_URL);
+    await expect(area(page).getByText("Loading the sample bill…")).toBeVisible();
+    const before = await billTop(page);
+    await page.clock.fastForward(5_000);
+    await expect(area(page).getByRole("status").getByText(WAKING)).toBeVisible();
+    expect(await billTop(page)).toBe(before);
+    samples.release();
+    await expect(sampleButton(page)).toBeVisible();
+    expect(await billTop(page)).toBe(before);
+    // The unseen copy that kept the room says what arrived.
+    const ready = area(page).locator(".slot").getByRole("status").filter({ hasText: SAMPLE });
+    const text = await ready.textContent();
+    await expect(area(page).locator(".keeper", { hasText: SAMPLE })).toHaveText(text!);
+  });
+
+  for (const place of PLACES) {
+    test(`opening from the ${place} button shows its news in view at ${size.width} px`, async ({
+      page,
+      openCase,
+    }) => {
+      void openCase; // deletes the case
+      await page.clock.install();
+      await page.setViewportSize(size);
+      await page.goto(WEB_URL);
+      await expect(sampleButton(page)).toBeVisible();
+      const top = await billTop(page);
+
+      await page.route(CASES_URL, (route) => route.abort());
+      await press(page, place);
+      const message = alert(page, NOT_OPENED);
+      await expect(message).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole("alert").filter({ hasText: /./ })).toHaveCount(1);
+      await expect(button(page, place)).toHaveAttribute("aria-disabled", "false");
+      expect(await billTop(page)).toBe(top);
+
+      await page.unroute(CASES_URL);
+      const cases = await hold(page, CASES_URL);
+      await button(page, place).click();
+      await expect(message).toHaveCount(0);
+      await expect(openButtons(page).filter({ hasText: "Opening the bill…" })).not.toHaveCount(0);
+      await expect(button(page, place)).toBeFocused();
+      await expect(page.getByText(WAKING).filter({ visible: true })).toHaveCount(0);
+      expect(await billTop(page)).toBe(top);
+
+      await page.clock.fastForward(5_000);
+      await expect(page.getByRole("status").getByText(WAKING).filter({ visible: true })).toBeInViewport({
+        ratio: 1,
+      });
+      expect(await billTop(page)).toBe(top);
+
+      // A second press on any of the three buttons opens nothing.
+      for (const other of PLACES) {
+        await expect(button(page, other)).toHaveText("Opening the bill…");
+        await expect(button(page, other)).toHaveAttribute("aria-disabled", "true");
+        await button(page, other).dispatchEvent("click");
+      }
+      expect(cases.count()).toBe(1);
+      cases.release();
+      await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+      expect(cases.count()).toBe(1);
+    });
+  }
+}
+
+test("a list that arrives after 60 seconds can still be opened", async ({ page }) => {
+  await page.clock.install();
+  const samples = await hold(page, SAMPLES_URL);
+  await page.goto(WEB_URL);
+  await expect(area(page).getByText("Loading the sample bill…")).toBeVisible();
+  await page.clock.fastForward(60_000);
+  await expect(area(page).getByText("Loading the sample bill…")).toBeVisible();
+  samples.release();
+  await expect(sampleButton(page)).toBeVisible();
+});
+
+test("a service that never answers is given up after 90 seconds, and can be tried again", async ({ page }) => {
+  await page.clock.install();
+  await page.route(SAMPLES_URL, () => {});
+  await page.goto(WEB_URL);
+  await expect(area(page).getByText("Loading the sample bill…")).toBeVisible();
+  await page.clock.fastForward(89_000);
+  await expect(tryAgain(page)).toHaveCount(0);
+  await page.clock.fastForward(1_000);
+  await expect(alert(page, NOT_LOADED)).toBeVisible();
+  await expect(tryAgain(page)).toBeVisible();
+  // The rest of the page still works.
+  await page.getByRole("button", { name: "Show all four" }).click();
+  await expect(page.getByText("4 of 4 found")).toBeVisible();
+
+  await page.unroute(SAMPLES_URL);
+  await tryAgain(page).click();
+  await expect(area(page)).toBeFocused();
+  await expect(sampleButton(page)).toBeVisible();
+});
+
+test("a list that cannot be loaded is explained, and every button leads to it", async ({ page }) => {
+  const answers = [
+    (route: Route) => route.abort(),
+    (route: Route) => route.fulfill({ status: 500, headers: CORS }),
+    (route: Route) => route.fulfill({ headers: CORS, json: { samples: {} } }),
+  ];
+  let requests = 0;
+  await page.route(SAMPLES_URL, (route) => answers[Math.min(requests++, answers.length - 1)](route));
+  await page.setViewportSize(PHONE);
+  await page.goto(WEB_URL);
+  for (const attempt of [1, 2, 3]) {
+    await expect.poll(() => requests).toBe(attempt);
+    await expect(alert(page, NOT_LOADED)).toBeVisible();
+    if (attempt < 3) await tryAgain(page).click();
+  }
+  await expectAccessible(page);
+
+  for (const place of ["header", "end"] as const) {
+    await page.locator("#sample-end").scrollIntoViewIfNeeded();
+    await press(page, place);
+    await expect(area(page)).toBeFocused();
+    await expect(tryAgain(page)).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Menu" })).toHaveAttribute("aria-expanded", "false");
+  }
+  await page.keyboard.press("Tab");
+  await expect(tryAgain(page)).toBeFocused();
+  await page.unroute(SAMPLES_URL);
+  await page.keyboard.press("Enter");
+  await expect(sampleButton(page)).toBeVisible();
+});
+
+test("trying again while offline stays on the home page", async ({ page, context }) => {
+  await page.route(SAMPLES_URL, (route) => route.abort());
+  await page.goto(WEB_URL);
+  await expect(alert(page, NOT_LOADED)).toBeVisible();
+  await page.unroute(SAMPLES_URL);
+  await context.setOffline(true);
+  let requests = 0;
+  page.on("request", (request) => {
+    if (request.url() === SAMPLES_URL) requests++;
+  });
+  for (const attempt of [1, 2]) {
+    await tryAgain(page).click();
+    await expect.poll(() => requests).toBe(attempt);
+    await expect(alert(page, OFFLINE)).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeVisible();
+    expect(page.url()).toBe(`${WEB_URL}/`);
+  }
+  await context.setOffline(false);
+  await tryAgain(page).click();
+  await expect(sampleButton(page)).toBeVisible();
+});
+
+test("opening while offline says so", async ({ page, context }) => {
+  await page.goto(WEB_URL);
+  await expect(sampleButton(page)).toBeVisible();
+  await context.setOffline(true);
+  await sampleButton(page).click();
+  await expect(alert(page, OFFLINE)).toBeVisible();
+  await expect(sampleButton(page)).toHaveAttribute("aria-disabled", "false");
+});
+
+for (const size of [PHONE, DESKTOP]) {
+  for (const place of PLACES) {
+    test(`a visitor who opened too many bills is told at the ${place} button at ${size.width} px`, async ({
+      page,
+    }) => {
+      // The daily limit is high, so its answer is put in the API's place.
+      await page.route(CASES_URL, (route) =>
+        route.fulfill({ status: 429, headers: CORS, json: { code: "too_many_requests", message: "Too many." } }),
+      );
+      await page.setViewportSize(size);
+      await page.goto(WEB_URL);
+      await expect(sampleButton(page)).toBeVisible();
+      await press(page, place);
+      await expect(alert(page, TOO_MANY)).toBeInViewport({ ratio: 1 });
+      await expect(button(page, place)).toHaveAttribute("aria-disabled", "false");
+      await expectAccessible(page);
+      // Only the header's message covers part of the page, so only it can be closed.
+      const close = page.getByRole("button", { name: "Close" });
+      await expect(close).toHaveCount(place === "header" ? 1 : 0);
+      if (place === "header") {
+        await close.click();
+        await expect(alert(page, TOO_MANY)).toHaveCount(0);
+        await expect(button(page, place)).toBeFocused();
+      }
+    });
+  }
+}
+
+test("a visitor who reached the case limit can start a new session at each button", async ({
+  page,
+  openCase,
+  database,
+}) => {
+  let last = await openCase();
+  for (const place of PLACES) {
+    await database.query(
+      `INSERT INTO app.cases (session_id, title)
+        SELECT session_id, title FROM app.cases, generate_series(1, 19) WHERE id = $1`,
+      [last],
+    );
+    await page.goto(WEB_URL);
+    await expect(sampleButton(page)).toBeVisible();
+    await press(page, place);
+    await expect(alert(page, CASE_LIMIT)).toBeInViewport({ ratio: 1 });
+    await expectAccessible(page);
+    const cases = await hold(page, CASES_URL);
+    await page.getByRole("button", { name: "Start a new session" }).click();
+    await expect(button(page, place)).toBeFocused();
+    cases.release();
+    await page.waitForURL((url) => url.pathname.startsWith("/cases/") && !url.pathname.endsWith(last));
+    await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+    last = page.url().split("/cases/")[1];
+    await page.unroute(CASES_URL);
+  }
+});
+
+test("an expired session is replaced when a sample is opened", async ({ page, openCase, database }) => {
+  const first = await openCase();
+  await database.query(
+    "UPDATE app.sessions SET expires_at = now() WHERE id = (SELECT session_id FROM app.cases WHERE id = $1)",
+    [first],
+  );
+  expect(await openCase()).not.toBe(first);
+  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+});
+
+test("Back returns to the home page after a section link was used", async ({ page, openCase }) => {
+  void openCase; // deletes the case
+  await page.goto(WEB_URL);
+  await expect(sampleButton(page)).toBeVisible();
+  await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
+  await press(page, "header");
+  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
+});

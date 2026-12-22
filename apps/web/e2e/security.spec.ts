@@ -1,5 +1,5 @@
 import { WEB_URL } from "../playwright.config";
-import { documentPage, expect, READY, test } from "./support";
+import { documentPage, expect, READY, test, sampleButton } from "./support";
 
 const OTHER_SITE = "https://other-site.example";
 
@@ -105,7 +105,7 @@ test("the PDF library loads only on the case page", async ({ page, openCase }) =
     if (request.url().includes("pdf.worker")) workers.push(new URL(request.url()).origin);
   });
   await page.goto(WEB_URL);
-  await expect(page.getByRole("button", { name: /^Check this sample bill/ })).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
   expect(workers).toEqual([]);
   await openCase();
   await expect(documentPage(page, "Hospital bill")).toBeVisible();

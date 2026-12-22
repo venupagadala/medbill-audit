@@ -1,666 +1,602 @@
-import { spawn } from "node:child_process";
-import { createServer, type RequestListener } from "node:http";
-import type { AddressInfo } from "node:net";
+// What the home page shows and says, and how it is used.
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { SAMPLE_AREA_ID } from "../src/lib/focus";
 import { money } from "../src/lib/words";
-import {
-  API_URL,
-  WEB_URL,
-  WEB_WITH_WAKING_API_URL,
-} from "../playwright.config";
+import { API_URL, WEB_URL } from "../playwright.config";
+import { answer, DESKTOP, game, HEADLINE, lines, openButtons } from "./home-page";
 import { bill, eob, findings } from "./sample-results";
-import {
-  expect,
-  expectAccessible,
-  expectFocusKept,
-  expectFocusOnContent,
-  expectWakingNotice,
-  PHONE,
-  test,
-} from "./support";
+import { expect, expectAccessible, PHONE, sampleButton, test } from "./support";
 
-const CASES = "**/v1/cases";
-const HEADLINE = "See what to question on a hospital bill";
-const TITLE = "medbill-audit: see what to question on a hospital bill";
-const DESKTOP = { width: 1440, height: 900 };
+const codes: { codes: { code: string; referencePriceCents: number | null }[] } = JSON.parse(
+  readFileSync(`${__dirname}/../../../data/codeset/codes.json`, "utf8"),
+);
 
-/** The amount of the sample's answer key, as a note states it. */
-function inQuestion(check: (typeof findings)[number]["check"]) {
-  const amount = findings.find((finding) => finding.check === check)!.amountCents;
-  return amount === undefined ? "Amount not known" : money(amount);
-}
+const CMS = "https://www.cms.gov/initiatives/your-patient-rights/medical-bill-rights/get-help/guides-resources/";
 
-const SURE = {
-  high: "High. The documents show this clearly.",
-  medium: "Medium. It is worth asking about.",
-  low: "Low. There may be a good reason for it.",
-};
+/** The number of each possible error on the page, by its check. */
+const MARK = { duplicate_charge: 1, eob_mismatch: 2, high_price: 3, code_conflict: 4 };
 
-const KINDS = [
-  {
-    name: "Duplicate charge",
-    note: "The chest image is listed twice",
-    explanation: "Both lines have the same code, date, time and price. One of them may be a mistake.",
-    amount: inQuestion("duplicate_charge"),
-    sure: SURE.high,
-    lines: 2,
-  },
-  {
-    name: "Insurance mismatch",
-    note: "The bill asks for more than the insurance says is owed",
-    explanation: "The bill asks the patient to pay $652.00. The insurance statement says $412.00.",
-    amount: inQuestion("eob_mismatch"),
-    sure: SURE.high,
-    lines: 1,
-  },
-  {
-    name: "High price",
-    note: "The first hour of IV fluid has a high price",
-    explanation:
-      "It is charged at more than three times the reference price. That is not proof of an error, but the hospital can explain it.",
-    amount: inQuestion("high_price"),
-    sure: SURE.low,
-    lines: 1,
-  },
-  {
-    name: "Code conflict",
-    note: "The electrolyte test may already be included",
-    explanation: "The metabolic blood panel includes this test, so the two are not normally charged together.",
-    amount: inQuestion("code_conflict"),
-    sure: SURE.medium,
-    lines: 2,
-  },
+const bloodCounts = "The blood count is on the bill twice. The times differ, 18:45 and 22:10, and";
+/** What each place of the bill answers, from top to bottom. */
+const PLACES = [
+  { mark: 0, title: "Not marked", text: "This visit is listed once. Its price is 1.5 times" },
+  { mark: 4, title: "Possible code conflict", text: "The metabolic blood panel already includes" },
+  { mark: 4, title: "Possible code conflict", text: "The metabolic blood panel already includes" },
+  { mark: 0, title: "Not marked, but a good question", text: `${bloodCounts} the second line has a code` },
+  { mark: 0, title: "Not marked, but a good question", text: `${bloodCounts} this line has a code` },
+  { mark: 1, title: "Possible duplicate charge", text: "The chest image is listed twice" },
+  { mark: 1, title: "Possible duplicate charge", text: "The chest image is listed twice" },
+  { mark: 3, title: "Possible high price", text: "$1,260.00 is 6 times the reference price of $210.00." },
+  { mark: 0, title: "Not marked", text: "These are 2 more hours after the first one, at $97.50 each." },
+  { mark: 0, title: "Not marked", text: "There is no reference price for supplies" },
+  { mark: 2, title: "Possible mismatch with the insurance", text: "The bill asks for $652.00." },
 ];
 
-const kind = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
-/** A kind is pressed on its label; the radio button itself is not visible. */
-const choose = (page: Page, name: string) => page.locator("label.kind", { hasText: name }).click();
-const openButton = (page: Page) => page.getByRole("button", { name: /^Check this sample bill/ });
-
-/**
- * A web server and an API of one test's own, on ports the system picks. The
- * test can take that API up and down without another test seeing it.
- */
-async function startWebWithApi(answer: RequestListener) {
-  const api = createServer(answer);
-  await new Promise<void>((resolve) => api.listen(0, resolve));
-  const web = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start", "--port", "0"], {
-    env: { ...process.env, API_URL: `http://localhost:${(api.address() as AddressInfo).port}` },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let errors = "";
-  web.stderr.on("data", (chunk) => (errors += chunk));
-  const stop = () => {
-    web.kill();
-    api.closeAllConnections();
-    api.close();
-  };
-  const url = await new Promise<string>((resolve, reject) => {
-    let output = "";
-    web.stdout.on("data", (chunk) => {
-      output += chunk;
-      const [found] = /http:\/\/localhost:\d+/.exec(output) ?? [];
-      if (found && output.includes("Ready")) resolve(found);
-    });
-    web.on("exit", () => reject(new Error(`The web server stopped: ${output}`)));
-  });
-  return { url, stop, errors: () => errors };
-}
-
-/** The marked lines of the example that are highlighted as chosen, by their text. */
-function chosenLines(page: Page) {
-  return page.locator(".example-paper .marked").evaluateAll((lines) =>
-    lines
-      .filter((line) => {
-        const cell = line.querySelector("td:not(.gutter)") ?? line;
-        return getComputedStyle(cell).backgroundColor === "rgb(255, 223, 87)";
-      })
-      .map((line) => line.textContent),
-  );
-}
-
-for (const size of [PHONE, DESKTOP]) {
-  test(`the sample can be opened from the first screen at ${size.width} px`, async ({ page, openCase }) => {
-    await page.setViewportSize(size);
-    await page.goto(WEB_URL);
-    await expect(page).toHaveTitle(TITLE);
-    const button = page.getByRole("button", {
-      name: "Check this sample bill: Emergency visit with chest image",
-    });
-    for (const part of [
-      page.getByRole("heading", { level: 1, name: HEADLINE }),
-      page.getByText("For patients and the people helping them."),
-      button,
-    ]) {
-      await expect(part).toBeInViewport({ ratio: 1 });
-    }
-    await expect(page.getByText("Emergency visit with chest image. An itemized emergency bill")).toBeVisible();
-    await openCase();
-    await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
-  });
-}
-
-test("the example offers four kinds, each described by its note", async ({ page }) => {
-  await page.goto(WEB_URL);
-  const radios = page.getByRole("radiogroup", { name: /^Four kinds of possible errors/ }).getByRole("radio");
-  await expect(radios).toHaveCount(KINDS.length);
-  for (const [index, { name, note, explanation, amount, sure }] of KINDS.entries()) {
-    await expect(radios.nth(index)).toHaveAccessibleName(name);
-    await expect(radios.nth(index)).toHaveAccessibleDescription(
-      `${note} ${explanation} In question ${amount} How sure we are ${sure}`,
-    );
-  }
-  await expect(radios.first()).toBeChecked();
-});
-
-test("choosing a kind highlights only its lines and shows only its note", async ({ page }) => {
-  await page.goto(WEB_URL);
-  const lines = [
-    /Chest image, two views/,
-    /Amount you owe/,
-    /IV fluid, first hour/,
-    /Metabolic blood panel|Single electrolyte test/,
-  ];
-  for (const [index, chosen] of KINDS.entries()) {
-    await choose(page, chosen.name);
-    const highlighted = await chosenLines(page);
-    expect(highlighted).toHaveLength(chosen.lines);
-    for (const line of highlighted) expect(line).toMatch(lines[index]);
-    await expect(page.getByRole("heading", { level: 3 })).toHaveText([chosen.note]);
-    await expect(page.locator(".kind-note:visible")).toContainText(chosen.amount);
-    await expect(page.locator(".kind-note:visible")).toContainText(chosen.sure);
-  }
-});
-
-test("pressing a marked line chooses its kind without moving the page", async ({ page }) => {
-  await page.setViewportSize(PHONE);
-  await page.goto(WEB_URL);
-  // The list moves the page when it arrives.
-  await expect(openButton(page)).toBeVisible();
-  const table = page.getByRole("table", { name: "Lines of a fictional hospital bill" });
-  await expect(table.getByRole("row", { name: /^1 ?, marked: .*Chest image, two views/ })).toHaveCount(2);
-  for (const [text, name] of [
-    ["IV fluid, first hour", "High price"],
-    ["Single electrolyte test", "Code conflict"],
-    ["Amount you owe", "Insurance mismatch"],
-    ["Chest image, two views", "Duplicate charge"],
-  ]) {
-    const line = page.locator(".example-paper .marked", { hasText: text }).first();
-    // At the bottom of the window, so that the kinds are out of sight below it.
-    await line.evaluate((element) => element.scrollIntoView({ block: "end" }));
-    await expect(kind(page, name)).not.toBeInViewport();
-    const before = await page.evaluate(() => scrollY);
-    // The label of the mark covers the line, so this is what a finger would hit.
-    await line.click({ position: { x: 150, y: 8 } });
-    await expect(kind(page, name)).toBeChecked();
-    expect(await page.evaluate(() => scrollY)).toBe(before);
-  }
-});
-
-test.describe("on a touch screen", () => {
-  test.use({ hasTouch: true, isMobile: true, viewport: PHONE });
-
-  test("tapping a marked line chooses its kind without moving the page", async ({ page }) => {
-    await page.goto(WEB_URL);
-    await expect(openButton(page)).toBeVisible();
-    for (const [text, name] of [
-      ["IV fluid, first hour", "High price"],
-      ["Single electrolyte test", "Code conflict"],
-    ]) {
-      const line = page.locator(".example-paper .marked", { hasText: text });
-      await line.evaluate((element) => element.scrollIntoView({ block: "end" }));
-      const before = await page.evaluate(() => scrollY);
-      await line.tap({ position: { x: 150, y: 8 } });
-      await expect(kind(page, name)).toBeChecked();
-      expect(await page.evaluate(() => scrollY)).toBe(before);
-    }
-  });
-});
-
-test("the example repeats sample er-001", async ({ page }) => {
-  await page.setViewportSize(DESKTOP);
-  await page.goto(WEB_URL);
-  const paper = page.locator(".example-paper");
-  for (const text of [bill.provider!, `Account: ${bill.accountNumber}`, `Statement date: ${bill.statementDate}`]) {
-    await expect(paper.getByText(text, { exact: true })).toBeVisible();
-  }
-  const rows = await paper
+const markedRows = (page: Page) =>
+  game(page)
     .locator("tbody tr")
     .evaluateAll((rows) =>
-      rows.map((row) => Array.from(row.querySelectorAll("td:not(.gutter)"), (cell) => cell.textContent)),
+      rows.map((row) => {
+        const badge = row.querySelector(".badge")!;
+        const isShown = row.classList.contains("marked") && getComputedStyle(badge).visibility === "visible";
+        return isShown ? Number(badge.textContent) : 0;
+      }),
     );
-  expect(rows).toEqual(
-    bill.lines.map((line) => [
-      line.serviceDate,
-      line.serviceTime ?? "",
-      line.code,
-      line.modifiers?.join(" ") ?? "",
-      line.description,
-      String(line.units),
-      money(line.chargeCents!),
-    ]),
-  );
-  const { chargesCents, adjustmentsCents, insurancePaidCents, patientDueCents } = bill.totals;
-  await expect(paper.locator(".total dd")).toHaveText(
-    [chargesCents, adjustmentsCents, insurancePaidCents, patientDueCents].map((cents) => money(cents!)),
-  );
-  await expect(page.locator(".kind-note dd:first-of-type")).toHaveText(KINDS.map(({ amount }) => amount));
-  await expect(page.locator(".kind-note").nth(1)).toContainText(
-    `pay ${money(patientDueCents!)}. The insurance statement says ${money(eob.patientOwesCents!)}.`,
-  );
+
+/** Presses every place in turn and checks its answer and the count. */
+async function playThrough(page: Page, pressPlace: (index: number) => Promise<void>) {
+  const found = new Set([1]);
+  for (const [index, { mark, title, text }] of PLACES.entries()) {
+    await pressPlace(index);
+    const isLast = mark > 0 && !found.has(mark) && found.size === 3;
+    if (mark) found.add(mark);
+    await expect(answer(page).getByRole("heading")).toHaveText(title);
+    await expect(answer(page)).toContainText(text);
+    await expect(answer(page).getByText("That was the last of the four.")).toHaveCount(isLast ? 1 : 0);
+    await expect(page.getByText(`${found.size} of 4 found`)).toBeVisible();
+    await expect(lines(page).nth(index)).toHaveAccessibleName(
+      new RegExp(mark ? `, marked ${mark}$` : ", not marked$"),
+    );
+    expect(await markedRows(page)).toEqual(PLACES.map((place) => (found.has(place.mark) ? place.mark : 0)));
+  }
+  await expect(page.getByRole("button", { name: "Show all four" })).toBeHidden();
+}
+
+test("the header leads to the sections and the sample", async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await page.goto(WEB_URL);
+  const header = page.getByRole("banner");
+  await expect(header.getByRole("link", { name: "medbill-audit" })).toBeVisible();
+  await expect(header.getByRole("navigation").getByRole("link")).toHaveText([
+    "How it works",
+    "What we check",
+    "Privacy",
+    "Questions",
+  ]);
+  await expect(header.getByRole("button", { name: /^Try the sample/ })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Menu" })).toBeHidden();
 });
 
-for (const [width, columns] of [
-  [640, ["Date", "Time", "Code", "Description", "Units", "Charge"]],
-  [1024, ["Time", "Description", "Charge"]],
-  [1199, ["Time", "Description", "Charge"]],
-  [1200, ["Date", "Time", "Code", "Mod", "Description", "Units", "Charge"]],
-] as const) {
-  test(`the bill at ${width} px has ${columns.length} columns and keeps dates and codes whole`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(WEB_URL);
-    const table = page.getByRole("table", { name: "Lines of a fictional hospital bill" });
-    await expect(table.locator("th:visible")).toHaveText([...columns]);
-    const broken = await table.locator("td").evaluateAll((cells) =>
-      cells
-        .map((cell) => cell.textContent ?? "")
-        .filter((text, index) => {
-          if (!/^(\d{4}-\d{2}-\d{2}|DEMO-\d+)$/.test(text)) return false;
-          const range = document.createRange();
-          range.selectNodeContents(cells[index]);
-          return range.getClientRects().length > 1;
-        }),
-    );
-    expect(broken).toEqual([]);
-  });
-}
+test("the phone's menu opens, closes, and gives the focus back on Escape", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await page.goto(WEB_URL);
+  const menu = page.getByRole("button", { name: "Menu" });
+  const parts = [
+    page.getByRole("banner").getByRole("link", { name: "Privacy" }),
+    page.getByRole("button", { name: /^Try the sample/ }),
+  ];
+  for (const part of parts) await expect(part).toBeHidden();
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  for (const part of parts) await expect(part).toBeVisible();
+  await menu.click();
+  for (const part of parts) await expect(part).toBeHidden();
+  await menu.click();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(menu).toBeFocused();
+});
 
 for (const size of [PHONE, DESKTOP]) {
-  test(`the bill does not move when the sample is opened at ${size.width} px`, async ({ page }) => {
-    // Held, so that the page can be looked at while it opens.
-    await page.route(CASES, () => {});
-    await page.route("**/v1/sessions", () => {});
+  test(`every section link shows its heading below the header at ${size.width} px`, async ({ page }) => {
     await page.setViewportSize(size);
+    // A press on a page that is still scrolling smoothly can miss its link.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(WEB_URL);
-    await expect(openButton(page)).toBeVisible();
-    const top = () => page.locator(".example-paper").evaluate((paper) => paper.getBoundingClientRect().top);
-    const before = await top();
-    await openButton(page).click();
-    await expect(page.getByRole("button", { name: /^Opening the bill/ })).toBeVisible();
-    expect(await top()).toBe(before);
+    const header = page.getByRole("banner");
+    const check = async (name: string, heading: string) => {
+      const target = page.getByRole("heading", { level: 2, name: heading });
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect
+        .poll(async () => {
+          const top = (await target.boundingBox())!.y;
+          const covered = (await header.boundingBox())!;
+          return top >= covered.y + covered.height;
+        }, name)
+        .toBe(true);
+    };
+    const sections = [
+      ["How it works", "How it works: follow one line"],
+      ["What we check", "What we check"],
+      ["Privacy", "What happens with your data"],
+      ["Questions", "Questions"],
+    ];
+    for (const [name, heading] of sections) {
+      if (size === PHONE) {
+        await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+        await page.getByRole("button", { name: "Menu" }).click();
+      }
+      await header.getByRole("link", { name }).click();
+      await check(name, heading);
+      if (size === PHONE) await expect(header.getByRole("link", { name })).toBeHidden();
+    }
+    for (const [name, heading] of [...sections, ["What it cannot do", "What it can and cannot do"]]) {
+      // Twice: the second time the address already ends in the link's "#".
+      for (let press = 0; press < 2; press++) {
+        await page.getByRole("contentinfo").getByRole("link", { name, exact: true }).click();
+        await check(name, heading);
+      }
+    }
   });
 }
 
-test("the page says what happens next and what the app cannot do", async ({ page }) => {
+test("the page opens with the duplicate charge marked and explained", async ({ page }) => {
   await page.goto(WEB_URL);
-  const next = page.getByRole("region", { name: "What happens when you open the sample" });
-  await expect(next.getByRole("term")).toHaveText(["You see the papers", "The app checks them", "You get notes"]);
-  for (const text of [
-    "These are possible errors, not proof",
-    "This is not medical or legal advice.",
-    "You cannot upload your own bill",
-    "The bills, the hospital and the billing codes are fictional.",
-    "What you open is deleted after 7 days",
-    "Until then, a closed tab may be reopened in this browser, so take care on a shared computer.",
-  ]) {
-    await expect(page.getByRole("region", { name: "Good to know first" })).toContainText(text);
-  }
-  await expect(page.getByText(/only this (browser )?tab/i)).toHaveCount(0);
-  await expect(page.getByText("are fictional. This is not medical or legal advice")).toBeVisible();
-
-  // Until the list has arrived there is no button to reach.
-  await expect(openButton(page)).toBeVisible();
-  await page.getByRole("link", { name: "Go to the sample bill" }).click();
-  await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(openButton(page)).toBeFocused();
+  await expect(page.getByText("1 of 4 found")).toBeVisible();
+  await expect(answer(page).getByRole("heading")).toHaveText("Possible duplicate charge");
+  await expect(answer(page)).toContainText("$140.00");
+  await expect(answer(page)).toContainText("High");
+  expect(await markedRows(page)).toEqual(PLACES.map(({ mark }) => (mark === 1 ? 1 : 0)));
+  await expect(lines(page)).toHaveCount(PLACES.length);
 });
 
-test("each kind can be chosen and the sample opened with the keyboard alone", async ({ page }) => {
+test("every place of the bill gives its own answer, with the mouse", async ({ page }) => {
   await page.goto(WEB_URL);
-  await expect(openButton(page)).toBeVisible();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(openButton(page)).toBeFocused();
-  await page.keyboard.press("Tab");
-  for (const [index, { name }] of KINDS.entries()) {
-    if (index > 0) await page.keyboard.press("ArrowDown");
-    await expect(kind(page, name)).toBeFocused();
-    await expect(kind(page, name)).toBeChecked();
-    await expect(page.locator("label.kind", { hasText: name })).toBeInViewport();
+  // Beside the text: the press area covers the whole row.
+  await playThrough(page, async (index) => {
+    const row = game(page).locator("tbody tr").nth(index);
+    const box = (await row.boundingBox())!;
+    await row.click({ position: { x: box.width - 20, y: box.height / 2 } });
+  });
+});
+
+test.describe("on a phone with a touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: PHONE });
+
+  for (const [where, block] of [
+    ["top", "start"],
+    ["middle", "center"],
+    ["bottom", "end"],
+  ] as const) {
+    test(`a line at the ${where} of the window answers in view and stays where it was`, async ({ page }) => {
+      await page.goto(WEB_URL);
+      await expect(sampleButton(page)).toBeVisible();
+      await playThrough(page, async (index) => {
+        const line = lines(page).nth(index);
+        await line.evaluate((element, to) => element.scrollIntoView({ block: to, behavior: "instant" }), block);
+        const before = (await line.boundingBox())!.y;
+        await line.tap();
+        await expect(answer(page).getByRole("heading")).toBeInViewport({ ratio: 1 });
+        expect(Math.abs((await line.boundingBox())!.y - before)).toBeLessThan(1);
+      });
+    });
   }
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "Go to the sample bill" })).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Shift+Tab");
+});
+
+test("Show all four marks everything and passes the focus to the answer", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const button = page.getByRole("button", { name: "Show all four" });
+  await button.click();
+  await expect(page.getByText("4 of 4 found")).toBeVisible();
+  await expect(answer(page).getByRole("heading")).toHaveText("All four are marked");
+  await expect(answer(page)).toBeFocused();
+  await expect(button).toBeHidden();
+  expect(await markedRows(page)).toEqual(PLACES.map(({ mark }) => mark));
+  await expect(lines(page).first()).toHaveAccessibleName(/, not marked$/);
+});
+
+test("the bill repeats sample er-001, its marks and its amounts in question", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await page.goto(WEB_URL);
+  await expect(game(page)).toContainText(bill.provider!);
+  const rows = await game(page)
+    .locator("tbody tr")
+    .evaluateAll((rows) => rows.map((row) => Array.from(row.querySelectorAll("td:not(.g)"), (cell) => cell.textContent)));
+  expect(rows.map(([time, code, description, charge]) => [time, code, description!.replace(/, marked \d/g, ""), charge])).toEqual([
+    ...bill.lines.map((line) => [line.serviceTime ?? "", line.code, line.description, money(line.chargeCents!)]),
+    ["", "", "Amount you owe", money(bill.totals.patientDueCents!)],
+  ]);
+
+  await page.getByRole("button", { name: "Show all four" }).click();
+  const places = [...bill.lines.map(({ id }) => id), "due"];
+  const marks = places.map((id) => {
+    const finding = findings.find(({ check, lineIds }) =>
+      // The insurance mismatch is about the total, which has no line.
+      id === "due" ? check === "eob_mismatch" : lineIds.includes(id),
+    );
+    return finding ? MARK[finding.check] : 0;
+  });
+  expect(await markedRows(page)).toEqual(marks);
+
+  for (const { check, amountCents } of findings) {
+    await lines(page).nth(marks.indexOf(MARK[check])).click();
+    await expect(answer(page).getByRole("definition").first()).toHaveText(
+      amountCents === undefined ? "Not known" : money(amountCents),
+    );
+  }
+});
+
+test("the amounts beside the bill come from the statement and the reference prices", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const reference = (code: string) => codes.codes.find((each) => each.code === code)!.referencePriceCents!;
+  const line = (code: string) => bill.lines.find((each) => each.code === code)!;
+  const times = (code: string) => line(code).chargeCents! / line(code).units! / reference(code);
+  const sum = (field: "billedCents" | "allowedCents" | "planPaidCents") =>
+    eob.lines.reduce((total, each) => total + each[field]!, 0);
+
+  const statement = page.locator("#checks .eob-side");
+  await page.locator("#checks").getByRole("radio", { name: "Insurance statement" }).check();
+  await expect(statement.getByRole("definition")).toHaveText(
+    [sum("billedCents"), sum("billedCents") - sum("allowedCents"), sum("planPaidCents"), eob.patientOwesCents!].map(money),
+  );
+
+  const iv = money(line("DEMO-401").chargeCents!);
+  const ivReference = reference("DEMO-401");
+  const checks = page.locator("#checks");
+  for (const text of [
+    `Charged: ${iv}`,
+    `Reference: ${money(ivReference)}`,
+    `Marked above ${money(ivReference * 3)}`,
+    `is ${times("DEMO-401")} times its reference price`,
+    `Both differ by ${money(bill.totals.patientDueCents! - eob.patientOwesCents!)}`,
+  ]) {
+    await expect(checks).toContainText(text);
+  }
+  await expect(page.locator("#how")).toContainText(
+    `${iv} is ${times("DEMO-401")} times ${money(ivReference)}. The limit is 3 times.`,
+  );
+
+  // The other lines the page compares with their reference prices.
+  await lines(page).first().click();
+  await expect(answer(page)).toContainText(`${times("DEMO-102")} times the reference price`);
+  await lines(page).nth(8).click();
+  await expect(answer(page)).toContainText(
+    `at ${money(line("DEMO-402").chargeCents! / line("DEMO-402").units!)} each. That is ${times("DEMO-402")} times`,
+  );
+  // "Most other lines are about 1.5 times theirs."
+  const others = bill.lines.filter(({ code }) => code !== "DEMO-401" && reference(code!) !== null);
+  for (const { code } of others) expect(times(code!)).toBeCloseTo(1.5, 0);
+});
+
+test("each step shows its own picture of the IV fluid line", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const how = page.getByRole("region", { name: "How it works: follow one line" });
+  await expect(how).toContainText("The sample was read and checked in advance.");
+  const names = ["You open the sample", "The app reads the line", "It runs four checks", "You get a note"];
+  const pictures = [
+    "The line as the hospital printed it",
+    "The same line, taken apart",
+    "Four questions",
+    "What you read next to the bill",
+  ];
+  await expect(how.getByRole("radio")).toHaveCount(names.length);
+  for (const [index, name] of names.entries()) {
+    await expect(how.getByRole("radio").nth(index)).toHaveAccessibleName(name);
+    await how.locator("label", { hasText: name }).click();
+    await expect(how.getByRole("heading", { level: 3 })).toHaveText([pictures[index]]);
+  }
+});
+
+test("the four checks are explained and the insurance papers can be switched", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const checks = page.getByRole("region", { name: "What we check" });
+  await expect(checks.getByRole("heading", { level: 3 })).toHaveText([
+    "Duplicate charge",
+    "Insurance mismatch",
+    "High price",
+    "Code conflict",
+  ]);
+  for (const reason of [
+    "A repeat can be real.",
+    "The app cannot tell which paper is right.",
+    "A high price is not proof of an error",
+    "Some pairs are allowed",
+  ]) {
+    await expect(checks).toContainText(reason);
+  }
+  const owed = [checks.getByText("Amount you owe"), checks.getByText("Total you owe")];
+  await expect(owed[0]).toBeVisible();
+  await expect(owed[1]).toBeHidden();
+  await checks.locator("label", { hasText: "Insurance statement" }).click();
+  await expect(owed[0]).toBeHidden();
+  await expect(owed[1]).toBeVisible();
+});
+
+test("the page says what happens to data, what the app cannot do and what is only planned", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const privacy = page.getByRole("region", { name: "What happens with your data" });
+  for (const text of [
+    "No account and no upload",
+    "What you open is deleted after 7 days. Until then, a closed tab may be reopened in this browser",
+    "does not take a patient’s name, address, birth date or member number from a document, and does not store or log them",
+    "Stays in the app: every value on the bill",
+    "only if a column is unclear, and only a description of the table’s columns",
+  ]) {
+    await expect(privacy).toContainText(text);
+  }
+  await expect(page.getByText(/only this (browser )?tab/i)).toHaveCount(0);
+  const limits = page.getByRole("region", { name: "What it can and cannot do" });
+  for (const text of [
+    "Prove that a charge is wrong, or that an unmarked bill is right",
+    "Take your own bill",
+    "Give medical or legal advice",
+    "Contact the hospital or your insurance, or promise that you get money back",
+  ]) {
+    await expect(limits).toContainText(text);
+  }
+  // Chat, letters and tracking appear once, as not available.
+  const everything = (await page.locator(".home").textContent())!;
+  expect(everything.match(/chat|letter|tracking|keeping track/gi)).toEqual(["letter", "chat", "letter", "keeping track"]);
+  expect(everything).toContain("keeping track of a dispute are planned and not available");
+  await expect(page.getByRole("contentinfo")).toContainText(
+    "The sample bills, the hospital, the insurance plan, the prices and the billing codes here are fictional. This is not medical or legal advice.",
+  );
+});
+
+test("the seven questions show and hide their answers", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const questions = page.locator("#questions details");
+  await expect(questions.locator("summary")).toHaveText([
+    "Can I check my own bill here?",
+    "I have a real bill in front of me. What can I do?",
+    "Does a mark mean the hospital made a mistake?",
+    "If nothing is marked, is the bill right?",
+    "Where does the reference price come from?",
+    "Does it use AI?",
+    "Will it write a letter or contact the hospital?",
+  ]);
+  for (const question of await questions.all()) {
+    const text = question.locator(".answer");
+    await expect(text).toBeHidden();
+    await question.locator("summary").click();
+    await expect(text).toBeVisible();
+    await question.locator("summary").click();
+    await expect(text).toBeHidden();
+  }
+});
+
+test("the only links to other sites go to three CMS.gov guides", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const links = await page.locator("a[href^='http']").evaluateAll((links) =>
+    links.map((link) => ({
+      href: link.getAttribute("href"),
+      text: link.textContent,
+      target: link.getAttribute("target"),
+    })),
+  );
+  expect(new Set(links.map(({ href }) => href))).toEqual(
+    new Set(["check-your-bill-errors", "how-read-your-bill", "read-explanation-benefits"].map((page) => CMS + page)),
+  );
+  for (const { text, target } of links) {
+    expect(text).toContain("CMS.gov");
+    expect(text).toContain("(opens a new tab)");
+    expect(target).toBe("_blank");
+  }
+});
+
+test("everything can be used with the keyboard alone", async ({ page, openCase }) => {
+  void openCase; // deletes the case
+  await page.setViewportSize(PHONE);
+  await page.goto(WEB_URL);
+  await expect(sampleButton(page)).toBeVisible();
+  const tabTo = async (target: ReturnType<Page["locator"]>) => {
+    await page.keyboard.press("Tab");
+    await expect(target).toBeFocused();
+  };
+
+  await tabTo(page.getByRole("link", { name: "Skip to the content" }));
+  await tabTo(page.getByRole("banner").getByRole("link", { name: "medbill-audit" }));
+  await tabTo(page.getByRole("button", { name: "Menu" }));
+  await page.keyboard.press("Enter");
+  for (const name of ["How it works", "What we check", "Privacy", "Questions"]) {
+    await tabTo(page.getByRole("banner").getByRole("link", { name }));
+  }
+  await tabTo(page.getByRole("button", { name: /^Try the sample/ }));
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Menu" })).toBeFocused();
+
+  await tabTo(sampleButton(page));
+  await playThrough(page, async (index) => {
+    await tabTo(lines(page).nth(index));
+    await expect(lines(page).nth(index)).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press(index % 2 ? "Space" : "Enter");
+  });
+
+  // The quote's source comes first.
+  await tabTo(page.getByRole("link", { name: /^Centers for Medicare/ }));
+  await tabTo(page.getByRole("radio", { name: "You open the sample" }));
+  for (const name of ["The app reads the line", "It runs four checks", "You get a note"]) {
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("radio", { name })).toBeChecked();
+  }
+  await tabTo(page.getByRole("link", { name: /Patient Balance/ }));
+  await tabTo(page.getByRole("radio", { name: "Hospital bill" }));
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "Insurance statement" })).toBeChecked();
+  for (const question of await page.locator("#questions details").all()) {
+    await tabTo(question.locator("summary"));
+    await page.keyboard.press("Enter");
+    await expect(question.locator(".answer")).toBeVisible();
+    if (await question.getByRole("link").count()) await tabTo(question.getByRole("link"));
+  }
+
+  await page.getByRole("link", { name: "Skip to the content" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await tabTo(sampleButton(page));
   await page.keyboard.press("Enter");
   await page.waitForURL(/\/cases\//);
 });
 
-// At both sizes some kinds are below the window when the bill is in it.
-for (const size of [
-  { width: 768, height: 1024 },
-  { width: 1024, height: 500 },
-]) {
-  test(`a kind chosen with the keyboard is in view at ${size.width} px, with the mouse on the bill`, async ({ page }) => {
+test.describe("without JavaScript", () => {
+  test.use({ javaScriptEnabled: false });
+
+  for (const size of [PHONE, DESKTOP]) {
+    test(`the page can be read and used at ${size.width} px`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await page.goto(WEB_URL);
+      await expect(page.getByRole("heading", { name: "Four possible errors on one bill" })).toBeVisible();
+      expect(
+        await game(page)
+          .locator("tbody tr")
+          .evaluateAll((rows) =>
+            rows.map((row) => {
+              const badge = row.querySelector(".badge")!;
+              const isFilled = getComputedStyle(row.querySelector("td.d")!).backgroundImage.includes("255, 243, 196");
+              return isFilled && getComputedStyle(badge).visibility === "visible" ? Number(badge.textContent) : 0;
+            }),
+          ),
+      ).toEqual(PLACES.map(({ mark }) => mark));
+      const reasons = game(page).getByRole("listitem");
+      await expect(reasons).toHaveCount(4);
+      for (const [index, mark] of [1, 2, 3, 4].entries()) {
+        await expect(reasons.nth(index)).toContainText(PLACES.find((place) => place.mark === mark)!.text);
+      }
+      for (const heading of [
+        "The line as the hospital printed it",
+        "The same line, taken apart",
+        "Four questions",
+        "What you read next to the bill",
+      ]) {
+        await expect(page.locator("#how h3", { hasText: heading })).toHaveCount(1);
+      }
+      // Each step and paper is one press away, by the style sheet alone.
+      for (const name of ["The app reads the line", "It runs four checks", "You get a note", "You open the sample"]) {
+        await page.locator("#how label", { hasText: name }).click();
+        await expect(page.locator("#how h3:visible")).toHaveCount(1);
+      }
+      await page.locator("#checks label", { hasText: "Insurance statement" }).click();
+      await expect(page.getByText("Total you owe")).toBeVisible();
+      const question = page.locator("#questions details").first();
+      await question.locator("summary").click();
+      await expect(question.locator(".answer")).toBeVisible();
+
+      await expect(page.getByText("The sample needs JavaScript to open.")).toHaveCount(2);
+      for (const sentence of await page.getByText("The sample needs JavaScript to open.").all()) {
+        await expect(sentence).toBeVisible();
+      }
+      await expect(openButtons(page)).toHaveCount(0);
+      for (const name of ["Menu", "Show all four"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
+      await expect(page.getByText("1 of 4 found")).toBeHidden();
+      await expect(page.getByText("Loading the sample bill…")).toBeHidden();
+      await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
+      await expect(page.getByRole("heading", { name: "What happens with your data" })).toBeInViewport();
+    });
+  }
+});
+
+for (const size of [PHONE, DESKTOP]) {
+  test(`the accessibility rules pass at ${size.width} px, also with the menu open and all marked`, async ({ page }) => {
     await page.setViewportSize(size);
     await page.goto(WEB_URL);
-    await openButton(page).focus();
-    await page.locator(".example-paper").hover({ position: { x: 100, y: 20 } });
-    await page.keyboard.press("Tab");
-    for (const [index, { name }] of KINDS.entries()) {
-      if (index > 0) await page.keyboard.press("ArrowDown");
-      await expect(kind(page, name)).toBeFocused();
-      await expect(page.locator("label.kind", { hasText: name })).toBeInViewport({ ratio: 1 });
-    }
+    await expect(sampleButton(page)).toBeVisible();
+    // The highlighter stroke would be measured halfway.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Show all four" }).click();
+    for (const summary of await page.locator("#questions summary").all()) await summary.click();
+    if (size === PHONE) await page.getByRole("button", { name: "Menu" }).click();
+    await expectAccessible(page);
   });
 }
 
-test("Back returns from the sample to the home page after the link to it was used", async ({
-  page,
-  // Deletes the case that the button opens.
-  openCase,
-}) => {
-  void openCase;
-  await page.setViewportSize(PHONE);
-  await page.goto(WEB_URL);
-  await expect(openButton(page)).toBeVisible();
-  const link = page.getByRole("link", { name: "Go to the sample bill" });
-  // The second time, the address already ends in the link's "#".
-  for (let press = 1; press <= 2; press++) {
-    await link.scrollIntoViewIfNeeded();
-    await expect(openButton(page)).not.toBeInViewport();
-    await link.click();
-    await expect(openButton(page)).toBeInViewport({ ratio: 1 });
-    await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
-  }
-  await page.keyboard.press("Tab");
-  await expect(openButton(page)).toBeFocused();
-  await openButton(page).click();
-  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
-  await page.goBack();
-  await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeVisible();
-});
+/** What runs past the window or is cut off inside its box. */
+const overflow = (page: Page) =>
+  page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    cutOff: Array.from(document.querySelectorAll<HTMLElement>(".home *:not(.sr-only, .sr-only *, .skip, thead, thead *)"))
+      .filter((element) => element.checkVisibility({ visibilityProperty: true }))
+      .filter(
+        (element) =>
+          element.getBoundingClientRect().right > innerWidth + 0.5 ||
+          (element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1),
+      )
+      .map((element) => element.outerHTML.slice(0, 80)),
+    broken: Array.from(document.querySelectorAll(".home .nb, .home .num, .home .bill .a, .home .bill .x"))
+      .filter((element) => element.checkVisibility({ visibilityProperty: true }))
+      .filter((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(Array.from(range.getClientRects(), (box) => Math.round(box.top))).size > 1;
+      })
+      .map((element) => element.textContent),
+  }));
 
-test("the home page passes the accessibility rules with each kind chosen", async ({ page }) => {
-  await page.goto(WEB_URL);
-  await expect(openButton(page)).toBeVisible();
-  for (const size of [PHONE, DESKTOP]) {
-    await page.setViewportSize(size);
-    for (const { name } of KINDS) {
-      await choose(page, name);
-      await expectAccessible(page);
-    }
-  }
-});
-
-for (const [name, size] of [
-  ["at 320 px", { width: 320, height: 700 }],
-  ["at 200% zoom in a 1280 px window", { width: 640, height: 360 }],
+for (const [name, size, fontSize] of [
+  ["at 320 px", { width: 320, height: 700 }, 16],
+  ["at 200% zoom in a 1280 px window", { width: 640, height: 360 }, 16],
+  ["at 320 px with doubled text", { width: 320, height: 700 }, 32],
 ] as const) {
   test(`nothing is cut off ${name}`, async ({ page }) => {
+    const browser = await page.context().newCDPSession(page);
+    await browser.send("Page.enable");
+    await browser.send("Page.setFontSizes", { fontSizes: { standard: fontSize } });
     await page.setViewportSize(size);
     await page.goto(WEB_URL);
-    await expect(openButton(page)).toBeVisible();
-    for (const { name } of KINDS) {
-      await choose(page, name);
-      expect(
-        await page.evaluate(() => ({
-          page: document.documentElement.scrollWidth,
-          cutOff: Array.from(document.querySelectorAll<HTMLElement>("body *:not(.sr-only, .sr-only *)"))
-            .filter(
-              (element) =>
-                element.getBoundingClientRect().right > innerWidth + 0.5 ||
-                (element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1),
-            )
-            .map((element) => element.outerHTML.slice(0, 80)),
-        })),
-      ).toEqual({ page: size.width, cutOff: [] });
+    await expect(sampleButton(page)).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(`${fontSize}px`);
+    const fits = { page: size.width, cutOff: [], broken: [] };
+    expect(await overflow(page)).toEqual(fits);
+
+    await page.getByRole("button", { name: "Show all four" }).click();
+    for (const summary of await page.locator("#questions summary").all()) await summary.click();
+    for (const step of await page.locator("#how label").all()) {
+      await step.click();
+      expect(await overflow(page)).toEqual(fits);
     }
+    await page.locator("#checks label", { hasText: "Insurance statement" }).click();
+    for (const index of PLACES.keys()) {
+      await lines(page).nth(index).click();
+      expect(await overflow(page)).toEqual(fits);
+    }
+    await page.getByRole("button", { name: "Menu" }).click();
+    expect(await overflow(page)).toEqual(fits);
   });
 }
 
 test("nothing moves when the device asks for reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(WEB_URL);
-  await expect(openButton(page)).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
   const moving = () =>
     page.evaluate(() => ({
       animations: document.getAnimations().length,
       transitions: Array.from(document.querySelectorAll("*")).filter(
         (element) => !/^0s(, 0s)*$/.test(getComputedStyle(element).transitionDuration),
       ).length,
+      scroll: getComputedStyle(document.documentElement).scrollBehavior,
     }));
-  expect(await moving()).toEqual({ animations: 0, transitions: 0 });
-  for (const { name } of KINDS) {
-    await choose(page, name);
-    expect(await moving()).toEqual({ animations: 0, transitions: 0 });
-  }
+  const still = { animations: 0, transitions: 0, scroll: "auto" };
+  expect(await moving()).toEqual(still);
+  await page.getByRole("button", { name: "Show all four" }).click();
+  expect(await moving()).toEqual(still);
 });
 
 test("the home page asks nothing of other sites", async ({ page }) => {
   const origins = new Set<string>();
   page.on("request", (request) => origins.add(new URL(request.url()).origin));
+  await page.setViewportSize(PHONE);
   await page.goto(WEB_URL);
-  for (const { name } of KINDS) await choose(page, name);
-  await expect(openButton(page)).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
+  await page.getByRole("button", { name: "Show all four" }).click();
+  await lines(page).first().click();
+  for (const label of await page.locator("#how label, #checks label").all()) await label.click();
+  for (const summary of await page.locator("#questions summary").all()) await summary.click();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
   await page.waitForLoadState("networkidle");
   // The shared page fixture fails the test on any content security policy error.
   expect([...origins].filter((origin) => origin !== WEB_URL && origin !== API_URL)).toEqual([]);
-});
-
-test("a first visitor learns why the sample takes long", async ({ page }) => {
-  await page.goto(WEB_WITH_WAKING_API_URL, { waitUntil: "commit" });
-  await expect(page.getByText("Loading the sample bill…")).toBeVisible();
-  await expect(page.getByText("may be waking up")).toBeHidden();
-  await page.getByRole("link", { name: "Go to the sample bill" }).click();
-  await expectWakingNotice(page);
-  await expect(page.getByRole("button", { name: /Second sample/ })).toBeVisible({ timeout: 15_000 });
-  // The list arrived under the visitor, who keeps their place.
-  await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: /First sample/ })).toBeFocused();
-});
-
-test("only one sample can be opened at a time", async ({ page }) => {
-  const sessions: string[] = [];
-  page.on("request", (request) => {
-    if (request.url().endsWith("/v1/sessions")) sessions.push(request.method());
-  });
-  await page.goto(WEB_WITH_WAKING_API_URL, { waitUntil: "commit" });
-  const second = page.getByRole("button", { name: /^Check this sample bill.*Second sample/ });
-  await expect(second).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: /^Check this sample bill.*First sample/ }).click();
-  await expect(page.getByRole("button", { name: /^Opening the bill.*First sample/ })).toBeVisible();
-  await expect(second).toBeDisabled();
-  await second.click({ force: true });
-  await expect(page.getByRole("button", { name: /^Opening the bill/ })).toHaveCount(1);
-  expect(sessions).toEqual(["POST"]);
-});
-
-test("a visitor is told when the sample cannot be loaded, and can try again", async ({ page }) => {
-  let isUp = false;
-  let failure: "drop" | "500" | "no list" = "drop";
-  let answerNow = () => {};
-  const held = new Promise<void>((resolve) => (answerNow = resolve));
-  const web = await startWebWithApi((request, response) => {
-    // Down: the connection drops without an answer, or the answer is an error.
-    if (!isUp && failure === "drop") return void request.socket.destroy();
-    if (!isUp && failure === "500") return void response.writeHead(500).end();
-    if (!isUp) return void response.writeHead(200, { "Content-Type": "application/json" }).end("{}");
-    // Up, and slow about its first answer.
-    void held.then(() => {
-      response.setHeader("Content-Type", "application/json");
-      response.end(
-        JSON.stringify({ samples: [{ id: "one", title: "Late sample", description: "Made up.", hasEob: false }] }),
-      );
-    });
-  });
-  try {
-    await page.goto(web.url);
-    const message = page.getByRole("alert").filter({ hasText: "The sample bill could not be loaded" });
-    const tryAgain = page.getByRole("button", { name: "Try again" });
-    await expect(message).toBeVisible();
-    await expect(page).toHaveTitle(TITLE);
-    await choose(page, "High price");
-    await expect(page.getByRole("heading", { level: 3 })).toHaveText(["The first hour of IV fluid has a high price"]);
-    await expectAccessible(page);
-
-    await expect.poll(web.errors).toContain("The sample list could not be loaded: TypeError");
-
-    // Still down.
-    failure = "500";
-    const answer = page.waitForResponse((response) => response.url().startsWith(web.url));
-    await tryAgain.click();
-    await (await answer).finished();
-    await expect(message).toBeVisible();
-    await expect(page).toHaveTitle(TITLE);
-    await expect.poll(web.errors).toContain("The sample list could not be loaded: status 500");
-
-    // An answer, but without the list.
-    failure = "no list";
-    await tryAgain.click();
-    await expect.poll(web.errors).toContain("The sample list could not be loaded: status 200");
-    await expect(message).toBeVisible();
-
-    isUp = true;
-    await tryAgain.click();
-    await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
-    await expect(page.getByRole("status").filter({ hasText: "Loading the sample bill…" })).toBeVisible();
-    await expect(page.getByText("may be waking up")).toBeHidden();
-    await expectWakingNotice(page);
-    answerNow();
-    await expect(openButton(page)).toHaveAccessibleName("Check this sample bill: Late sample");
-    await expect(page.getByRole("status").filter({ hasText: "Late sample" })).toHaveCount(1);
-    await expect(message).toBeHidden();
-  } finally {
-    web.stop();
-  }
-});
-
-test("a page that cannot be shown says so, and can be tried again", async ({ page }) => {
-  // A list that is not a list: the API answers, and the page cannot show it.
-  const web = await startWebWithApi((request, response) => {
-    response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ samples: {} }));
-  });
-  try {
-    await page.goto(web.url);
-    const message = page.getByText("The service may still be starting");
-    await expect(message).toBeVisible();
-    // Every state of the page has a title, also while it is trying again.
-    await page.evaluate(() => {
-      const titles = new Set<string>();
-      new MutationObserver(() => titles.add(document.title)).observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-      Object.assign(window, { titles });
-    });
-    const answer = page.waitForResponse((response) => response.url().startsWith(web.url));
-    await page.getByRole("button", { name: "Try again" }).click();
-    await expectFocusOnContent(page);
-    await (await answer).finished();
-    await expect(page).toHaveTitle("The service did not answer | medbill-audit");
-    await expect(message).toBeVisible();
-    const titles = await page.evaluate(() => [...(window as unknown as { titles: Set<string> }).titles]);
-    expect(titles).not.toContain("");
-    await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
-    await expectAccessible(page);
-  } finally {
-    web.stop();
-  }
-});
-
-test("an unknown address says so and leads back", async ({ page }) => {
-  await page.goto(`${WEB_URL}/nothing-here`);
-  await expect(page.getByRole("heading", { name: "There is no page" })).toBeVisible();
-  await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
-  await page.getByRole("link", { name: "See the sample bills" }).click();
-  await expect(page.getByRole("heading", { name: HEADLINE })).toBeVisible();
-});
-
-test("opening a sample explains a long wait and ignores a second click", async ({ page, openCase }) => {
-  let requests = 0;
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  // A sleeping service cannot be produced locally, so the real request is held back.
-  await page.route(CASES, async (route) => {
-    requests++;
-    await held;
-    await route.continue();
-  });
-  const opened = openCase();
-
-  await expect(page.getByRole("button", { name: /^Opening the bill/ })).toBeVisible();
-  await page.getByRole("button", { name: /^Opening the bill/ }).click({ force: true });
-  await expect(page.getByText("may be waking up")).toBeHidden();
-  await expectWakingNotice(page);
-
-  release();
-  await opened;
-  expect(requests).toBe(1);
-});
-
-test("a sample that cannot be opened can be tried again", async ({ page, openCase }) => {
-  await page.route(CASES, (route) => route.abort());
-  await page.goto(WEB_URL);
-  await page.getByRole("button", { name: /^Check this sample bill/ }).click();
-  await expect(page.getByText("the service did not answer")).toBeVisible();
-  await expect(openButton(page)).toBeEnabled();
-  await expectAccessible(page);
-
-  await page.unroute(CASES);
-  await openCase();
-  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
-});
-
-test("a visitor who opened too many bills is asked to come back", async ({ page }) => {
-  // The daily limit is high, so its answer is put in the API's place.
-  await page.route(CASES, (route) =>
-    route.fulfill({
-      status: 429,
-      headers: { "Access-Control-Allow-Origin": WEB_URL },
-      json: { code: "too_many_requests", message: "Too many requests." },
-    }),
-  );
-  await page.goto(WEB_URL);
-  await openButton(page).click();
-  await expect(page.getByRole("alert").filter({ hasText: "opened many bills today" })).toBeVisible();
-  await expect(openButton(page)).toBeEnabled();
-});
-
-test("a visitor who reached the case limit can start a new session", async ({
-  page,
-  openCase,
-  database,
-}) => {
-  const first = await openCase();
-  await database.query(
-    `INSERT INTO app.cases (session_id, title)
-      SELECT session_id, title FROM app.cases, generate_series(1, 19) WHERE id = $1`,
-    [first],
-  );
-  await page.goto(WEB_URL);
-  await page.getByRole("button", { name: /^Check this sample bill/ }).click();
-  await expect(page.getByText("as many bills as one private session allows")).toBeVisible();
-  await page.route(CASES, async (route) => {
-    await expectFocusKept(page);
-    await route.continue();
-  });
-  await page.getByRole("button", { name: "Start a new session" }).click();
-  await page.waitForURL((url) => url.pathname.startsWith("/cases/") && !url.pathname.endsWith(first));
-  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
-});
-
-test("an expired session is replaced when a sample is opened", async ({ page, openCase, database }) => {
-  const first = await openCase();
-  await database.query(
-    "UPDATE app.sessions SET expires_at = now() WHERE id = (SELECT session_id FROM app.cases WHERE id = $1)",
-    [first],
-  );
-  expect(await openCase()).not.toBe(first);
-  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeAttached();
 });
