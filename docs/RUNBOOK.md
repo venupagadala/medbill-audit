@@ -72,7 +72,7 @@ A service refuses to start on unsafe settings and names the variable. `DATABASE_
 
 ### 3. Web app (Vercel)
 
-1. Import the repository. Set **Root Directory** to `apps/web` and the Node.js version to 22.
+1. Import the repository. Set **Root Directory** to `apps/web` and the Node.js version to 22. Leave **Include files outside the root directory in the Build Step** on: the build also type-checks tests that read `data/samples`, and fails without it.
 2. Set `API_URL` to the API's address, with no `/` at the end.
 3. Leave **Automatically expose System Environment Variables** on; the check after a deployment uses the commit it provides.
 4. Deploy, then put the address Vercel gave into `WEB_ORIGIN` on Render if it differs.
