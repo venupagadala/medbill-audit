@@ -32,7 +32,6 @@ PUBLISHED_SECRETS = (
     "local-sweep-secret-not-for-production",
 )
 PUBLISHED_PASSWORD = "local-ai-password-not-for-production"  # noqa: S105
-ENCRYPTED = ("require", "verify-ca", "verify-full")
 DEFAULT_DAILY_CALLS = 20
 
 
@@ -85,15 +84,19 @@ def _check_database(url: str) -> bool:
         parts = conninfo_to_dict(url)
     except psycopg.ProgrammingError:  # Its message can quote the address, password included.
         raise SettingsError("AI_DATABASE_URL is not a valid connection string") from None
+    ports = str(parts.get("port") or "").split(",")
+    if any(port and not port.isdigit() for port in ports):  # The parser accepts any text here.
+        raise SettingsError("AI_DATABASE_URL is not a valid connection string")
     hosts = [h for key in ("host", "hostaddr") for h in str(parts.get(key) or "").split(",") if h]
     if not hosts:
         raise SettingsError("AI_DATABASE_URL must name a host")
     if all(map(_is_local, hosts)):
         return False
-    if parts.get("sslmode") not in ENCRYPTED:
-        raise SettingsError(
-            "AI_DATABASE_URL must use sslmode=require or stricter when it is not local"
-        )
+    if parts.get("sslmode") != "verify-full":
+        raise SettingsError("AI_DATABASE_URL must use sslmode=verify-full when it is not local")
+    certificate = str(parts.get("sslrootcert") or "")
+    if certificate not in ("", "system") and not Path(certificate).is_file():
+        raise SettingsError("AI_DATABASE_URL names a certificate file that does not exist")
     if parts.get("password") == PUBLISHED_PASSWORD:
         raise SettingsError("AI_DATABASE_URL has a published password; set a random one")
     return True

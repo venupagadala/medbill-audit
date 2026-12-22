@@ -92,10 +92,14 @@ HOSTED = "postgres://ai:real@db.example/medbill"
         ({"AI_DATABASE_URL": HOSTED}, "sslmode"),
         ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=prefer"}, "sslmode"),
         ({"AI_DATABASE_URL": "postgres://ai:real@localhost,db.example/medbill"}, "sslmode"),
-        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=require"}, "AI_WAKE_SECRET"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=require"}, "verify-full"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-ca"}, "verify-full"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full&sslrootcert=/no/ca.crt"}, "certificate"),
+        ({"AI_DATABASE_URL": "postgres://ai:real@db.example:port/m?sslmode=verify-full"}, "valid"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full"}, "AI_WAKE_SECRET"),
         (
             {
-                "AI_DATABASE_URL": f"postgres://ai:{PUBLISHED_PASSWORD}@db.example/m?sslmode=require",
+                "AI_DATABASE_URL": f"postgres://ai:{PUBLISHED_PASSWORD}@db.example/m?sslmode=verify-full",
                 "AI_WAKE_SECRET": SECRET,
             },
             "AI_DATABASE_URL",
@@ -118,7 +122,7 @@ def test_the_service_refuses_unsafe_settings(changes: dict[str, str], named: str
 
 @pytest.mark.parametrize("secret", [*PUBLISHED_SECRETS, f" {PUBLISHED_SECRETS[0]}\n"])
 def test_a_hosted_service_refuses_the_published_secrets(secret: str) -> None:
-    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": secret}
+    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full", "AI_WAKE_SECRET": secret}
     with pytest.raises(SettingsError, match="published placeholder"):
         Settings.from_env({**LOCAL, **hosted})
 
@@ -151,7 +155,7 @@ def test_the_service_starts_while_the_database_is_away(monkeypatch: pytest.Monke
 
 
 def test_hosted_settings_with_real_secrets_are_accepted() -> None:
-    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": SECRET}
+    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full", "AI_WAKE_SECRET": SECRET}
     assert Settings.from_env({**LOCAL, **hosted}).wake_secret == SECRET
 
 

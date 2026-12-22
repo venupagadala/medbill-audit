@@ -121,8 +121,9 @@ func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
 	for _, attempt := range attempts {
 		if !isLocal(attempt.Host) {
 			hosted = true
-			if attempt.TLSConfig == nil {
-				return errors.New("DATABASE_URL must use sslmode=require or stricter when it is not local")
+			// pgx skips its own check for every mode below verify-full.
+			if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify {
+				return errors.New("DATABASE_URL must use sslmode=verify-full when it is not local")
 			}
 		}
 	}
