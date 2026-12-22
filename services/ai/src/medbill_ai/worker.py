@@ -41,7 +41,7 @@ READER_KILLED = (
     "Reading this bill was cut short before it finished. The file may be fine, "
     "so please try again later."
 )
-NOT_STORABLE = "These documents hold characters that we cannot save."
+NOT_STORABLE = "This bill holds characters that we cannot save."
 OUR_FAULT = "Something went wrong on our side. Please try again later."
 
 
@@ -174,8 +174,6 @@ class Worker:
         except JobLost:
             raise
         except Exception as error:
-            if queue.closed:
-                raise
             outcome = _name(error)
             self._try_later(queue, job, OUR_FAULT, outcome)
         return outcome
@@ -206,6 +204,9 @@ class Worker:
         provider = _Limited(self._provider, queue, self._daily_limit)
         documents = {document.kind: document for document in queue.documents(job)}
 
+        def save(kind: DocumentKind, reading: Reading) -> None:
+            queue.save_reading(job, kind, reading, self._model, _read_event(kind, reading))
+
         def read(kind: DocumentKind) -> Reading:
             queue.renew(job)
             try:
@@ -214,7 +215,13 @@ class Worker:
                 if kind is DocumentKind.bill or job.attempt < MAX_ATTEMPTS:
                     raise
                 reading = pipeline.unread_statement("The statement could not be read")
-            queue.save_reading(job, kind, reading, self._model, _read_event(kind, reading))
+            try:
+                save(kind, reading)
+            except psycopg.DataError:  # It holds text that Postgres cannot store.
+                if kind is DocumentKind.bill:
+                    raise
+                reading = pipeline.unread_statement("The statement holds unusual characters")
+                save(kind, reading)
             return reading
 
         return pipeline.read_all(documents, read, queue.readings(job, self._model))

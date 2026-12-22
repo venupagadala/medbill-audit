@@ -52,7 +52,7 @@ class DocumentError(Exception):
 
 
 class ReaderKilled(Exception):
-    """A signal ended the child, for example because memory ran out. The file may be fine."""
+    """The child stopped early, for example because memory ran out. The file may be fine."""
 
 
 @dataclass(frozen=True)
@@ -92,10 +92,8 @@ def run_limited(module: str, data: bytes, timeout: float) -> Any:
         )
     except subprocess.TimeoutExpired:
         raise DocumentError("too_slow") from None
-    except subprocess.CalledProcessError as error:
-        if error.returncode < 0:
-            raise ReaderKilled from None
-        raise DocumentError("unreadable") from None
+    except subprocess.CalledProcessError:  # `child_main` reports a bad file and exits with 0.
+        raise ReaderKilled from None
     result = json.loads(child.stdout)
     if "error" in result:
         raise DocumentError(result["error"])

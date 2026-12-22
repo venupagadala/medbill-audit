@@ -3,7 +3,9 @@
 import hashlib
 import json
 import logging
+import shutil
 import subprocess  # noqa: S404
+import sys
 import uuid
 from collections.abc import Callable
 from functools import cache
@@ -14,7 +16,7 @@ import psycopg
 import pytest
 from ai_fakes import SUMMARY, SampleModel
 from database import SAMPLES, Database, until
-from medbill_ai import extract, worker
+from medbill_ai import extract, pipeline, worker
 from medbill_ai.audit import RULES_VERSION
 from medbill_ai.jobs import Queue
 from medbill_ai.pipeline import (
@@ -333,6 +335,19 @@ def test_a_killed_pdf_reader_is_tried_again(
     assert "We read your insurance statement." in db.events(case)
 
 
+def test_a_pdf_reader_that_fails_to_start_is_tried_again(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted while Python starts, the child exits with 1 and says nothing of the file."""
+    false = shutil.which("false")
+    assert false and subprocess.run([false]).returncode == 1  # noqa: S603, PLW1510
+    monkeypatch.setattr(extract, "prepare_pdf", prepare_pdf)
+    monkeypatch.setattr(sys, "executable", false)
+    case = db.add_case()
+    make_worker(db, SampleModel()).run_waiting()
+    assert db.state(case) == ("extracting", "queued", 1)
+
+
 def test_a_bill_whose_reader_is_always_killed_fails_with_a_true_reason(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -398,19 +413,44 @@ def test_a_failure_that_cannot_be_saved_does_not_hold_up_other_jobs(
     assert db.state(second) == ("ready", "done", 1)
 
 
-def test_text_that_postgres_cannot_store_fails_at_once(
-    db: Database, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("broken", "status"), [(DocumentKind.bill, "failed"), (DocumentKind.eob, "ready")]
+)
+def test_text_that_postgres_cannot_store_is_not_tried_again(
+    db: Database, monkeypatch: pytest.MonkeyPatch, broken: DocumentKind, status: str
 ) -> None:
-    def read(kind: DocumentKind, *args: object) -> Reading:
-        evidence = {"document": "bill", "page": 1, "box": {"x0": 0, "y0": 0, "x1": 1, "y1": 1}}
-        line = {"id": "bill-1", "description": "a\0b", "evidence": evidence}
-        return Reading(Bill.model_validate({"lines": [line], "totals": {}}), [])
+    real_read = pipeline.read_document
 
-    monkeypatch.setattr("medbill_ai.pipeline.read_document", read)
+    def read(kind: DocumentKind, pdf: bytes, provider: Provider) -> Reading:
+        reading = real_read(kind, pdf, provider)
+        if kind is broken:
+            reading.data.provider = "a\0b"
+        return reading
+
+    monkeypatch.setattr(pipeline, "read_document", read)
+    case, model = db.add_case(), SampleModel()
+    make_worker(db, model).run_waiting()
+    assert db.state(case)[::2] == (status, 1)
+    if broken is DocumentKind.bill:
+        assert db.one("SELECT failure_reason FROM app.cases") == worker.NOT_STORABLE
+    else:
+        assert worker.EOB_UNREADABLE.message in db.events(case)
+        assert saved(db, case, "audits")["checks"][1]["status"] == "not_run"
+
+
+def test_a_lost_connection_ends_the_run_and_the_lease_covers_the_job(db: Database) -> None:
+    class Disconnecting(SampleModel):
+        def complete(self, *args: Any) -> str:
+            db.run(
+                """SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                WHERE datname = current_database() AND usename = 'medbill_ai_local'"""
+            )
+            return super().complete(*args)
+
     case = db.add_case()
-    make_worker(db, SampleModel()).run_waiting()
-    assert db.state(case) == ("failed", "failed", 1)
-    assert db.one("SELECT failure_reason FROM app.cases") == worker.NOT_STORABLE
+    with pytest.raises(psycopg.OperationalError):
+        make_worker(db, Disconnecting()).run_waiting()
+    assert db.state(case) == ("extracting", "running", 1)
 
 
 def test_the_lease_is_renewed_for_each_document(db: Database) -> None:
