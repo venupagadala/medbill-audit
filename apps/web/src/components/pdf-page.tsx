@@ -176,9 +176,10 @@ function showInMiddle(desk: HTMLElement, mark: HTMLElement) {
       : box.left + box.width / 2 - (view.left + view.width / 2),
     behavior: scrollBehavior(),
   });
-  // In a short window the documents do not stay in view.
+  // In a short window the documents do not stay in view. The page jumps, because
+  // a smooth scroll is cancelled when the page is still moving.
   if (box.top - top < 0 || box.bottom - top > innerHeight) {
-    desk.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+    desk.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
 }
 
