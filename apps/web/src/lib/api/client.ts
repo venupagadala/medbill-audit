@@ -32,9 +32,9 @@ export function apiClient(baseUrl: string, token?: string) {
   });
 }
 
-export async function listSamples(): Promise<Sample[]> {
-  const { data, response } = await apiClient(apiUrl()).GET("/v1/samples");
-  if (!data?.samples) {
+export async function listSamples(baseUrl: string, signal: AbortSignal): Promise<Sample[]> {
+  const { data, response } = await apiClient(baseUrl).GET("/v1/samples", { signal });
+  if (!Array.isArray(data?.samples)) {
     throw new Error("The API did not return the sample list", { cause: response.status });
   }
   return data.samples;

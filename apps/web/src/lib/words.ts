@@ -9,6 +9,9 @@ export function money(cents: number): string {
 
 export const LOADING_SAMPLE = "Loading the sample bill…";
 
+export const WAKING =
+  "The service sleeps when nobody is using it and may be waking up. That takes about a minute. You do not need to do anything.";
+
 export const DOCUMENT_NAMES: Record<DocumentKind, string> = {
   bill: "Hospital bill",
   eob: "Insurance statement",
