@@ -208,6 +208,39 @@ for (const [width, height] of [
       await expect(mark).toBeInViewport({ ratio: 0.9 });
     }
   });
+
+  test(`choosing a finding while the page scrolls shows its place in a ${width} by ${height} window`, async ({
+    page,
+    openCase,
+    saveResults,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await saveResults(await openCase(), READY);
+    const mark = documentPage(page, "Hospital bill").getByRole("button", { name: /^Note 4/ }).first();
+    await expect(mark).toBeAttached();
+    const title = page.getByRole("button", { name: MISMATCH, exact: true });
+    await title.scrollIntoViewIfNeeded();
+    const start = await page.evaluate(() => scrollY);
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction((start) => scrollY > start, start);
+    await title.dispatchEvent("click");
+    // What is left of the scroll could still move the page away.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          let last = scrollY;
+          let still = 0;
+          const look = () => {
+            still = scrollY === last ? still + 1 : 0;
+            last = scrollY;
+            if (still < 30) requestAnimationFrame(look);
+            else resolve();
+          };
+          look();
+        }),
+    );
+    await expect(mark).toBeInViewport({ ratio: 0.9 });
+  });
 }
 
 test("long text without spaces does not widen the page", async ({ page, openCase, saveResults }) => {
