@@ -23,7 +23,7 @@ Acceptable only while every document is fictional:
 - A two-letter modifier or an all-digit code written inside a description is not noticed.
 - Text that is hidden under a shape, clipped or close to the colour of its background is read like any other.
 
-The full list is at the top of `services/ai/src/medbill_ai/table.py` and `pdf.py`.
+More limits are at the top of `services/ai/src/medbill_ai/table.py` and `pdf.py`, and in [issue #42](https://github.com/venupagadala/medbill-audit/issues/42).
 
 ## Threats and controls
 

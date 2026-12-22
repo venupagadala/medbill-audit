@@ -132,6 +132,15 @@ def shape(seed: int) -> tuple[list[list[Text]], Markers]:
     return [page, second], mark
 
 
+# All that security rule 2 allows: a kind, listed heading words and comparisons.
+ALLOWED = re.compile(
+    r"Column \d{1,2}: (?:date|time|code|modifier|whole number|amount|text)"
+    r'; (?:"[^"]*"|unknown heading)'
+    r"(?:; (?:never larger than|always equal to) column \d{1,2})*"
+    r"|Identify: \d{1,2}(?:, \d{1,2})*"
+)
+
+
 def test_no_cell_value_is_ever_sent() -> None:
     asked = total = 0
     for seed in range(150):
@@ -143,6 +152,7 @@ def test_no_cell_value_is_ever_sent() -> None:
             upper = text.upper()
             leaked = [value for value in mark.used if value.upper() in upper]
             assert not leaked, (seed, leaked, text)
+            assert all(ALLOWED.fullmatch(part) for part in text.splitlines()), text
             for heading in re.findall(r'"([^"]*)"', text):
                 assert set(heading.split()) <= WORDS | {"?", "/"}, (seed, heading)
             assert not re.search(r"\d{3}|\$|\d\.\d|\d:\d|patient|member|birth", text, re.I), text

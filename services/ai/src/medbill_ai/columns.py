@@ -124,17 +124,16 @@ def _size(cell: str) -> int:
     return abs(cents_of(found) or 0) if found else 0
 
 
-def _facts(key: str, numbers: dict[str, int], rows: Sequence[dict[str, str]]) -> list[str]:
-    """What code can say about a column without quoting it, from a fixed list."""
-    table = key.split(".")[0]
-    mine = [row for row in rows if any(cell.split(".")[0] == table for cell in row)]
-    facts = ["filled in every row" if all(key in r for r in mine) else "not filled in every row"]
+def _comparisons(key: str, numbers: dict[str, int], rows: Sequence[dict[str, str]]) -> list[str]:
+    """How an amount column compares with others of its table, in fixed words."""
     if not key.endswith(".amount"):
-        return facts
+        return []
+    table = key.split(".")[0]
+    facts = []
     for other, number in numbers.items():
         if other == key or not other.endswith(".amount") or other.split(".")[0] != table:
             continue
-        pairs = [(_size(r[key]), _size(r[other])) for r in mine if key in r and other in r]
+        pairs = [(_size(r[key]), _size(r[other])) for r in rows if key in r and other in r]
         if pairs and all(a == b for a, b in pairs):
             facts.append(f"always equal to column {number}")
         elif pairs and all(a <= b for a, b in pairs):
@@ -159,7 +158,7 @@ def question(
         column = columns[key]
         heading = _sent_heading(column.title)
         shown = f'"{heading}"' if heading else "unknown heading"
-        facts = "".join(f"; {fact}" for fact in _facts(key, numbers, rows))
+        facts = "".join(f"; {fact}" for fact in _comparisons(key, numbers, rows))
         lines.append(f"Column {number}: {_KINDS.get(column.kind, column.kind)}; {shown}{facts}")
     lines.append(f"Identify: {', '.join(str(number) for number in wanted)}")
     text = "\n".join(lines)

@@ -1,9 +1,8 @@
 """Find the personal details in a document and remove them from text.
 
-This is the second layer. The first is that only the charge table and the totals
-are ever sent; see `table`. Here, identity values found anywhere in the document
-are removed from those lines, with the usual patterns for contact details and
-identifiers.
+It keeps them from being stored. No value from a document is sent to a model at
+all; see `columns`. Identity values found anywhere in the document are looked for,
+and the usual patterns for contact details and identifiers.
 """
 
 import re
