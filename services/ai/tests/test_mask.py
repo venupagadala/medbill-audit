@@ -1,7 +1,8 @@
-"""What leaves the process. Every layout here is made for these tests."""
+"""What is kept from a document. Every layout here is made for these tests."""
 
 import pytest
 from ai_fakes import ITEM, Text, cells, charges, make_pdf, rows
+from medbill_ai.extract import extract_bill
 from medbill_ai.pdf import parse
 from medbill_ai.table import Prepared, TableText, prepare
 
@@ -10,124 +11,58 @@ def prepared(*pages: list[Text]) -> Prepared:
     return prepare(parse(make_pdf(*pages)))
 
 
-def sent(*pages: list[Text]) -> str:
-    """The text a model would be given for these pages."""
-    text = prepared(*pages).text
-    return text.numbered() if text else ""
-
-
-def flat(text: str) -> str:
-    return " ".join(text.split())
-
-
-HEADER = rows(
-    "Riverbend Clinic",
-    "Seen on behalf of   Jane Q Testperson",
-    "Client: Jane Testperson",
-    "c/o Jane Testperson",
-    "12 Maple Court",
+PERSON = rows(
+    "Patient: Zelda Quorn",
+    "Member ID: ZK-5521-9",
+    "DOB: 2019-04-05",
+    "14 Maple Court",
     "Springfield, IL 62704",
-    "Yr of birth 1985/March/04 noted",
-    "Natal day: 1985/03/04",
-    "Cardholder ref XQH-99120034 jane@example.com (555) 010-4477",
 )
-
-
-def test_nothing_above_or_below_the_table_is_sent() -> None:
-    footer: list[Text] = [(40, 700, "Questions about Jane Testperson's stay? Write to us.")]
-    text = sent(HEADER + charges(ITEM, top=300) + footer)
-    assert flat(text.replace("|", "| ")).count("2026-10-14") == 1
-    for secret in ("Jane", "Testperson", "Maple", "Springfield", "62704", "1985", "XQH", "4477"):
-        assert secret not in text
-    assert "Riverbend" not in text
-    # Lines keep their numbers.
-    assert text.splitlines()[0] == "1|" and len(text.splitlines()) == 12
-
-
-def test_a_table_line_and_a_total_are_masked_as_a_second_layer() -> None:
-    page = [
-        *rows("Patient: Jane Testperson", "Member ID: ZK-5521", "DOB: 04/05/2019"),
-        *charges(
-            ("2026-10-14", "DEMO-301", "Image for Testperson's knee", "1", "$140.00"),
-            ("2026-10-14", "DEMO-302", "Ref ZK-5521 born 4/5/2019", "1", "$90.00"),
-            top=200,
-        ),
-        (300, 300, "Balance for Jane"),
-        (450, 300, "$230.00"),
-    ]
-    text = sent(page)
-    for secret in ("Jane", "Testperson", "5521", "2019", "230.00"):
-        assert secret not in text
-    assert "[NAME]" in text and "[ID]" in text and "[DOB]" in text
 
 
 @pytest.mark.parametrize(
-    "born",
+    "identity",
     [
-        "1964/07/08",
-        "Jul 08, 1964",
-        "July 8 1964",
-        "08 Jul 1964",
-        "8-Jul-64",
-        "07-08-64",
-        "07.08.1964",
+        "Zelda",
+        "QUORN",
+        "14 Maple Court",
+        "born 4/5/2019",
+        "Apr 05 2019",
+        "(555) 010-4477",
+        "zq@example.com",
+        "123-45-6789",
+        "ZK-5521-9",
+        "ref 84470021",
     ],
 )
-def test_a_birth_date_is_not_sent_in_any_format(born: str) -> None:
-    page = rows("Somebody: Jane Testperson", f"Anniversary of arrival: {born}") + charges(ITEM)
-    assert "64" not in sent(page).replace("62704", "")
+def test_a_description_that_holds_an_identity_is_left_out(identity: str) -> None:
+    page = charges(("2026-10-14", "DEMO-301", f"Visit {identity}", "1", "$140.00"), top=250)
+    result = extract_bill(make_pdf(PERSON + page))
+    assert result.bill and result.bill.lines[0].description is None
+    assert "/bill/lines/0/description" in {field.path for field in result.unclear}
+    assert identity not in result.bill.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Zelda Quorn Health Plan", "Quorn Family Clinic", "Clinic (555) 010-4477"],
+)
+def test_an_organisation_name_that_holds_an_identity_is_left_out(name: str) -> None:
+    page = PERSON + rows(*[""] * 6, f"Provider: {name}") + charges(ITEM, top=300)
+    assert prepared(page).header.provider is None
+
+
+def test_a_mailing_block_in_capitals_without_commas_is_known() -> None:
+    block = rows("ALDA QUORN", "C/O BRAM QUORN", "12 MAPLE LOOP", "SPRINGFIELD IL 62704")
+    page = block + charges(("2026-10-14", "DEMO-301", "Visit of QUORN", "1", "$140.00"))
+    result = extract_bill(make_pdf(page))
+    assert result.bill and result.bill.lines[0].description is None
 
 
 def test_an_amount_that_matches_a_postcode_by_chance_is_kept() -> None:
     page = rows("Jane Testperson", "12 Maple Court", "Springfield, IL 80257")
-    assert "$802.57" in sent(page + charges((*ITEM[:4], "$802.57")))
-
-
-def test_a_header_line_with_a_date_and_an_amount_is_not_a_row() -> None:
-    stub: list[Text] = [(40, 60, "Jane Testperson"), (250, 60, "2026-10-20"), (450, 60, "$9.00")]
-    assert "Testperson" not in sent(stub + charges(ITEM))
-
-
-TWO_CHARGES = charges((*ITEM[:4], "140.00"), (*ITEM[:4], "60.00"))
-
-
-def block(*totals: tuple[str, str], top: float = 280) -> list[Text]:
-    page: list[Text] = []
-    for index, (label, amount) in enumerate(totals):
-        page += [(300, top + 18 * index, label), (450, top + 18 * index, amount)]
-    return page
-
-
-@pytest.mark.parametrize(
-    "stub",
-    [
-        [(40, 300, "Jane Testperson"), (220, 300, "2026-10-20"), (450, 300, "$200.00")],
-        [(40, 270, "Jane Testperson"), (450, 270, "200.00")],
-    ],
-    ids=["dated, below the totals", "a name and an amount among totals"],
-)
-def test_a_stub_below_the_table_is_not_sent(stub: list[Text]) -> None:
-    page = TWO_CHARGES + block(("Total", "200.00"), top=252) + stub
-    assert "Testperson" not in sent(page)
-
-
-def test_a_dated_line_far_below_the_table_is_not_a_row() -> None:
-    stub: list[Text] = [(40, 500, "Jane Testperson"), (220, 500, "2026-10-20"), (450, 500, "$9.00")]
-    assert "Testperson" not in sent(TWO_CHARGES + stub)
-
-
-@pytest.mark.parametrize(
-    "between",
-    [
-        [(40, 227, "Jane Testperson")],
-        [(40, 227, "Jane Testperson"), (220, 227, "2026-10-20")],
-        [(220, 227, "Testperson household")],
-    ],
-    ids=["a name", "a name and a date", "a name under the description"],
-)
-def test_text_between_rows_that_is_not_part_of_the_table_is_withheld(between: list[Text]) -> None:
-    page = charges(ITEM) + between + cells(236, *ITEM)
-    assert "Testperson" not in sent(page)
+    result = extract_bill(make_pdf(page + charges((*ITEM[:4], "$802.57"))))
+    assert result.bill and result.bill.lines[0].chargeCents == 80257
 
 
 @pytest.mark.parametrize(
@@ -143,12 +78,61 @@ def test_text_between_rows_that_is_not_part_of_the_table_is_withheld(between: li
 )
 def test_service_descriptions_are_kept(description: str) -> None:
     page = charges(("2026-10-14", "DEMO-301", description, "1", "$140.00"))
-    assert description in flat(sent(page))
+    result = extract_bill(make_pdf(page))
+    assert result.bill and result.bill.lines[0].description == description
 
 
 @pytest.mark.parametrize("day", ["07-13-26", "07-13-2026", "13-07-2026", "2026/07/13"])
 def test_masking_keeps_service_dates(day: str) -> None:
-    assert day in sent(charges((day, "DEMO-301", "Chest image", "1", "140.00")))
+    result = extract_bill(make_pdf(charges((day, "DEMO-301", "Chest image", "1", "140.00"))))
+    assert result.bill and str(result.bill.lines[0].serviceDate) == "2026-07-13"
+
+
+def test_a_header_line_with_a_date_and_an_amount_is_not_a_row() -> None:
+    stub: list[Text] = [(40, 60, "Jane Testperson"), (250, 60, "2026-10-20"), (450, 60, "$9.00")]
+    assert len(prepared(stub + charges(ITEM)).charges) == 1
+
+
+def test_a_header_with_a_balance_on_a_later_page_is_not_a_row() -> None:
+    second: list[Text] = [(40, 60, "Alda Quorn"), (220, 60, "2026-10-20"), (450, 60, "$140.00")]
+    result = prepared(charges(ITEM), second)
+    assert len(result.charges) == 1 and result.unread
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Account Holder", "Customer Name", "Statement For", "Name of Patient", "Employee", "Resident"],
+)
+def test_a_summary_box_or_coupon_is_not_a_table(title: str) -> None:
+    at = (40, 180, 320, 450)
+    titles = (title, "Account Number", "Statement Date", "Amount Due")
+    values = ("Alda Quorn", "QX-5521", "2026-10-20", "$140.00")
+    box: list[Text] = []
+    for y in (60, 500):
+        box += [(x, y, text) for x, text in zip(at, titles, strict=True)]
+        box += [(x, y + 18, text) for x, text in zip(at, values, strict=True)]
+    assert len(prepared(box + charges(ITEM)).charges) == 1
+
+
+def test_a_payments_list_after_the_charges_is_not_read() -> None:
+    at = (40, 130, 450)
+    paid: list[Text] = [(40, 290, "Payments received")]
+    for y, values in (
+        (308, ("Date", "Description", "Amount")),
+        (326, ("2026-10-20", "Cash", "$40.00")),
+    ):
+        paid += [(x, y, text) for x, text in zip(at, values, strict=True)]
+    total: list[Text] = [(300, 250, "Total charges"), (450, 250, "$140.00")]
+    assert len(prepared(charges(ITEM) + total + paid).charges) == 1
+    assert len(prepared(charges(ITEM) + paid).charges) == 1
+
+
+def test_a_box_with_no_date_code_or_units_is_not_a_table() -> None:
+    at = (40.0, 250.0, 450.0)
+    page: list[Text] = [(x, 200, t) for x, t in zip(at, ("Item", "Amount", "You owe"), strict=True)]
+    page += [(40, 218, "2026-10-14")]
+    page += [(x, 236, t) for x, t in zip(at, ("Alda Quorn", "$140.00", "$40.00"), strict=True)]
+    assert not prepared(page).readable
 
 
 @pytest.mark.parametrize(
@@ -161,14 +145,13 @@ def test_masking_keeps_service_dates(day: str) -> None:
     ],
     ids=["one line with a code", "lines without columns", "heading without rows"],
 )
-def test_an_unrecognised_table_sends_nothing(page: list[Text]) -> None:
-    result = prepared(rows("Patient: Jane Testperson") + page)
-    assert result.text is None
+def test_an_unrecognised_table_is_not_readable(page: list[Text]) -> None:
+    assert not prepared(rows("Patient: Jane Testperson") + page).readable
 
 
 def test_table_text_cannot_be_made_by_hand() -> None:
     with pytest.raises(TypeError):
-        TableText(parse(make_pdf(rows("Patient: Jane Testperson"))), object())
+        TableText("Patient: Jane Testperson", object())
 
 
 @pytest.mark.parametrize(
@@ -185,12 +168,8 @@ def test_table_text_cannot_be_made_by_hand() -> None:
         ("Ledger QX-5521", None),
     ],
 )
-def test_the_account_number_is_read_locally_or_not_at_all(
-    printed: str, account: str | None
-) -> None:
-    result = prepared(rows(printed) + charges(ITEM))
-    assert result.header.account == account
-    assert result.text and "QX" not in result.text.numbered()
+def test_the_account_number_is_read_or_not_at_all(printed: str, account: str | None) -> None:
+    assert prepared(rows(printed) + charges(ITEM)).header.account == account
 
 
 @pytest.mark.parametrize(
@@ -203,12 +182,12 @@ def test_the_account_number_is_read_locally_or_not_at_all(
         ("Due date: 2026-05-03", None),
     ],
 )
-def test_the_statement_date_is_read_locally_or_not_at_all(printed: str, day: str | None) -> None:
+def test_the_statement_date_is_read_or_not_at_all(printed: str, day: str | None) -> None:
     found = prepared(rows(printed) + charges(ITEM)).header.statement_date
     assert (found.isoformat() if found else None) == day
 
 
-def test_organisation_names_are_read_locally() -> None:
+def test_organisation_names_are_read() -> None:
     page = rows("Riverbend Family Clinic", "Northern Mutual Benefits") + charges(
         ("2026-10-14", "", "Medical supplies", "1", "$5.00")
     )
@@ -217,3 +196,20 @@ def test_organisation_names_are_read_locally() -> None:
     assert header.plan == "Northern Mutual Benefits"
     two = rows("Riverbend Clinic", "Lakeside Clinic") + charges(ITEM)
     assert prepared(two).header.provider is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        rows("Riverbend Physicians", "Example Health Plan"),
+        rows("Riverbend Physicians", "Medical Records Department"),
+    ],
+)
+def test_a_plan_or_a_department_is_not_the_provider(header: list[Text]) -> None:
+    assert prepared(header + charges(ITEM)).header.provider is None
+
+
+def test_a_street_word_alone_does_not_hide_an_organisation() -> None:
+    page = rows("Jane Testperson", "12 Sample Court", "Springfield, IL 62704")
+    page += rows(*[""] * 5, "Sample Ridge Medical Center")
+    assert prepared(page + charges(ITEM)).header.provider == "Sample Ridge Medical Center"

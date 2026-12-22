@@ -85,4 +85,4 @@ def test_tables_are_found_in_the_child_process(monkeypatch: pytest.MonkeyPatch) 
         raise AssertionError("Detection ran outside the limits")
 
     monkeypatch.setattr(table, "prepare", in_this_process)
-    assert prepare_pdf(make_pdf(charges(ITEM))).rows
+    assert prepare_pdf(make_pdf(charges(ITEM))).charges

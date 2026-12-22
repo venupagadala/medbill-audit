@@ -1,6 +1,8 @@
 """Stand-ins shared by the tests: a recording provider and a PDF builder."""
 
 import io
+import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,15 +12,27 @@ from reportlab.pdfgen.canvas import Canvas
 
 
 class FakeProvider:
-    """Replies with saved text and records exactly what it was given."""
+    """Names columns by their headings, and records exactly what it was given."""
 
-    def __init__(self, reply: str) -> None:
+    def __init__(self, fields: Mapping[str, str] | None = None, reply: str | None = None) -> None:
+        self.fields = fields or {}
         self.reply = reply
-        self.sent = ""
+        self.sent: list[str] = []
 
     def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
-        self.sent = document.numbered()
-        return self.reply
+        text = document.numbered()
+        self.sent.append(text)
+        if self.reply is not None:
+            return self.reply
+        found = re.findall(r'^Column (\d+): [a-z ]+; "([^"]*)"', text, re.MULTILINE)
+        return json.dumps(
+            {
+                "columns": [
+                    {"column": int(number), "field": self.fields.get(heading, "unknown")}
+                    for number, heading in found
+                ]
+            }
+        )
 
 
 Text = tuple[float, float, str]  # x and y from the top-left, then the text.
@@ -40,7 +54,11 @@ def rows(*texts: str) -> list[Text]:
     return [(40, 60 + 18 * index, text) for index, text in enumerate(texts)]
 
 
-COLUMNS = (40, 130, 220, 380, 450)  # Date, code, description, units, amount.
+def line(y: float, *values: str, at: tuple[float, ...]) -> list[Text]:
+    return [(x, y, value) for x, value in zip(at, values, strict=True) if value]
+
+
+COLUMNS = (40.0, 130.0, 220.0, 380.0, 450.0)  # Date, code, description, units, amount.
 HEADING = ("Date", "Code", "Description", "Qty", "Amount")
 
 

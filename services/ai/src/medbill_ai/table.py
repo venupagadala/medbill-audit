@@ -1,71 +1,93 @@
-"""Decide what may be sent to a model: the cells of a charge table, and nothing else.
+"""Find the charge table of a document and read its cells. No cell ever leaves here.
 
-A table begins at a line of recognised billing headings. Each cell below it belongs
-to one column or to none. A cell is sent only when its column is recognised and its
-text is what that column holds: a date, a code, an amount and so on. A description
-must also start where its column starts. A date printed above several rows is sent
-as that date alone. Totals are read here and never sent. Every other line is sent
-empty, so that line numbers stay the same, and what may matter in it is recorded.
-When no table can be told apart, nothing is sent.
+A table is found by the shape of its rows: lines with an amount and a date or a
+code, one under the other with their amounts aligned. One row alone counts only
+under a heading line that names what was charged for. Cells are then known by what
+they hold: a date, a time, a code, a modifier, a small whole number, an amount or
+text. When that does not settle which field a column is, `question` builds what a
+model may be asked: each column's number, kind and heading, and no value at all.
+Totals are read by their labels.
 
 Known limits, acceptable only while the documents are fictional:
 
-- Whatever is printed in a description cell of a charge row is sent, apart from the
-  identity values that `mask` finds. So a name typed there is sent, and so is a name
-  in a payments list or summary box that is headed like a charge table and comes
-  before any total.
-- Only English headings and total labels are recognised. A table without a repeated
-  heading on a later page is not read, and is reported.
+- A question carries the words above each column, when they are short, hold no
+  digits and name no person. A line of names without digits, printed over the
+  columns where a heading would be, would be taken for one and sent.
+- A date column about a birth that its heading does not say is about one is read
+  as a service date, unless the date is years older than the others.
+- Text from a payments list headed like charges, before any total and without
+  "payment" in its title, is read as charges; so are line numbers, as units.
+- Only English total labels and person words are recognised.
 - Text under a shape or picture, clipped text and text close to the colour of a
   dark or coloured background are read like any other (see `pdf`).
 
-Reading and choosing run in a child process, within a time and a memory limit:
-this module run as a script takes PDF bytes on standard input and writes JSON.
+Reading runs in a child process, within a time and a memory limit: this module run
+as a script takes PDF bytes on standard input and writes JSON.
 """
 
 import re
-from dataclasses import asdict, dataclass, field
-from datetime import date
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, timedelta
 
 from medbill_ai.header import Header, read_header
 from medbill_ai.layout import Cell, split
 from medbill_ai.mask import Identity, identity, redact
 from medbill_ai.pdf import TIMEOUT_SECONDS, UNREADABLE, Line, Word, child_main, run_limited
-from medbill_ai.values import CODE, DATE, MODIFIER, MONEY, amounts, clock, is_day_first, tokens
+from medbill_ai.values import (
+    CODE,
+    DATE,
+    MODIFIER,
+    MONEY,
+    amounts,
+    cents_of,
+    clock,
+    dates,
+    is_day_first,
+    tokens,
+)
 
-POINTS_PER_CHARACTER = 4.5
 ROW_GAP = 72  # A table has ended when nothing of it follows within this many points.
 LINE_PITCH = 24  # Points between a row and a line that continues it.
 HEADING_PITCH = 14  # Points between the two lines of a stacked heading.
-ALIGNED = 6  # How far a description may start from where its column starts.
-OVERLAP = 4
+ALIGNED = 6  # How far cells of one column may be from a shared edge.
+HEADING_CELLS = 3  # A line of fewer titles is not taken for a heading.
+OLD_DAYS = 3 * 365  # A date this much before the latest one is not a service date.
+TITLE_WORDS = 4  # A longer heading is not sent.
+TITLE_CHARS = 40
 
 
-def _names(**headings: str) -> dict[str, tuple[str, ...]]:
-    return {name: (kind,) for kind, names in headings.items() for name in names.split("|")}
+def _names(**headings: str) -> dict[str, str]:
+    return {name: kind for kind, names in headings.items() for name in names.split("|")}
 
 
+# Exact headings settle which of two like columns is meant. No table depends on them.
 _HEADINGS = _names(
-    date="date|dos|svc date|service date|date of service|date of care|care date|posted for|day",
+    date="date|dos|svc date|service date|date of service|date of care|care date|day",
     time="time|at|clock|service time|svc time",
-    code="code|cpt|cpt code|hcpcs|cpt/hcpcs|proc|proc code|procedure code|charge code"
-    "|service code|billing code|internal code|ref|hcode|cpx",
-    modifier="mod|mods|modifier|md|flag",
-    description="description|description of service|description of services|service description"
-    "|charge description|detail|details|item|service|services|service provided|services provided"
-    "|what you received|care provided|care|procedure",
-    units="units|unit|un|qty|quantity|ct|count|volume|how many|times",
-    billed="charge|charges|amount|chg|amt|fee|price|cost|total|total charge|total charges"
-    "|charge amount|extended amount|billed|charged|amount billed|billed amount|provider billed"
-    "|provider asked",
-    discount="discount|adjustment|adjustments|savings|reduction",
-    allowed="allowed|allowed amount|plan rate|approved",
-    planPaid="plan paid|we paid|insurance paid|plan pays|paid by plan|plan's part",
-    owes="you owe|you pay|your part|your share|you may owe|patient owes|patient responsibility"
-    "|amount you owe",
-) | {"service / code": ("description", "code"), "when": ("date", "time")}
-_MONEY_FIELDS = ("billed", "discount", "allowed", "planPaid", "owes")
-
+    code="code|cpt|cpt code|hcpcs|cpt/hcpcs|proc code|procedure code|charge code",
+    modifiers="mod|mods|modifier",
+    units="units|unit|un|qty|quantity|ct|count|volume|how many",
+    billed="charge|charges|amount|chg|total charge|total charges|charge amount"
+    "|extended amount|billed|charged|amount billed|billed amount|provider billed|provider asked",
+    discount="discount|adjustment|adjustments",
+    allowed="allowed|allowed amount|plan rate",
+    planPaid="plan paid|insurance paid|plan pays|paid by plan|we paid|plan's part",
+    owes="you owe|you pay|you may owe|patient owes|patient responsibility|amount you owe|your part",
+)
+_BILLING_TEXT = re.compile(
+    r"\b(?:description|desc|service|procedure|item|charge|care|detail|treatment|received)s?\b",
+    re.IGNORECASE,
+)
+_PERSON = re.compile(
+    r"\b(?:patient|member|name|insured|guarantor|provider|physician|doctor|attending|subscriber"
+    r"|holder|client|customer|employee|resident|dependent|family|account|surgeon|nurse"
+    r"|practitioner|clinician|person|beneficiary|policy|dob|d\.o\.b|born|bd|birth\s?date"
+    r"|birthday|birth)(?:'?s)?\b",
+    re.IGNORECASE,
+)
+_NOT_TEXT = re.compile(r"\b(?:date|dos|day|time|number|no|id)\b", re.IGNORECASE)
+_TYPES = {"date", "time", "money", "units", "code", "modifier"}
 _TOTAL_LABELS = {
     label: kind
     for kind, labels in {
@@ -85,16 +107,38 @@ _TOTAL_LABELS = {
 _SUMS_UP = re.compile(r"\b(?:sub-?total|total|balance)\b", re.IGNORECASE)
 _SUBTOTAL = re.compile(r"^\W*sub-?total\b", re.IGNORECASE)
 _TWO_DIGITS = re.compile(r"\d\d")
+_KINDS = {
+    "date": "date",
+    "time": "time",
+    "code": "code",
+    "modifiers": "modifier",
+    "units": "whole number",
+    "amount": "amount",
+    "text": "text",
+}
+
+
+@dataclass(frozen=True)
+class Column:
+    """Cells of one kind in one column, on one line of its rows."""
+
+    at: int
+    kind: str  # "date", "time", "code", "modifiers", "units", "amount" or "text".
+    title: str  # The masked words over it.
+    heading: str | None  # The field its heading names exactly.
+    person: bool  # Its heading points to a person or party.
+    described: bool  # Text whose heading says it describes charges.
+    small: bool  # Whole numbers, all of two digits, which may be modifiers.
 
 
 @dataclass(frozen=True)
 class Row:
     """One printed charge, read from the cells of its own lines."""
 
-    number: int  # The line its charge is on, from 1.
-    lines: tuple[int, ...]  # The number of every line it sits on.
-    values: dict[str, str]  # Field to the text of its cell, as sent.
-    unread: frozenset[str]  # Fields that are printed but could not be told or were not sent.
+    page: int
+    box: tuple[float, float, float, float]
+    cells: dict[str, str]  # Column key to the text of its cell.
+    unread: frozenset[str]  # Fields that may be printed but were not read.
 
 
 @dataclass(frozen=True)
@@ -107,87 +151,129 @@ class Total:
     y1: float
 
 
+@dataclass(frozen=True)
+class Prepared:
+    header: Header
+    readable: bool  # False when the charge table could not be recognised.
+    charges: tuple[Row, ...]
+    columns: dict[str, Column]
+    totals: dict[str, Total]  # "charges", "adjustments", "insurancePaid", "patientDue".
+    unclear_totals: frozenset[str]  # Totals printed with two different amounts.
+    unread: int  # Lines with an amount that belong to no row or total.
+    month_first: bool
+
+
+class TableText:
+    """The only text a model may be given. Only `question` can create one."""
+
+    def __init__(self, text: str, _key: object) -> None:
+        if _key is not _KEY:
+            raise TypeError("TableText comes only from question()")
+        self._text = text
+
+    def numbered(self) -> str:
+        return self._text
+
+    def __repr__(self) -> str:
+        return f"TableText({len(self._text)} characters)"
+
+
+_KEY = object()
+
+
+def _sendable(title: str) -> bool:
+    """Whether the words over a column may be sent: a short title about no person."""
+    return (
+        0 < len(title) <= TITLE_CHARS
+        and len(title.split()) <= TITLE_WORDS
+        and not any(c.isdigit() or c == "[" for c in title)
+        and not _PERSON.search(title)
+    )
+
+
+def _facts(prepared: Prepared, key: str, numbers: dict[str, int]) -> list[str]:
+    """What code can say about a column without quoting it, from a fixed list."""
+    filled = all(key in row.cells for row in prepared.charges)
+    facts = ["filled in every row" if filled else "not filled in every row"]
+    if prepared.columns[key].kind != "amount":
+        return facts
+    for other, number in numbers.items():
+        if other == key or prepared.columns[other].kind != "amount":
+            continue
+        pairs = [
+            (_size(row.cells[key]), _size(row.cells[other]))
+            for row in prepared.charges
+            if key in row.cells and other in row.cells
+        ]
+        if pairs and all(a == b for a, b in pairs):
+            facts.append(f"always equal to column {number}")
+        elif pairs and all(a <= b for a, b in pairs):
+            facts.append(f"never larger than column {number}")
+    return facts
+
+
+def _size(cell: str) -> int:
+    found = MONEY.fullmatch(cell)
+    return abs(cents_of(found) or 0) if found else 0
+
+
+def question(prepared: Prepared, asked: list[str]) -> tuple[TableText, dict[int, str]] | None:
+    """What a model is asked about the columns `asked`, and its number for each.
+
+    It holds each column's number, kind and heading, and no value from any cell.
+    None when no column in question has a heading to go on.
+    """
+    numbers = {key: number for number, key in enumerate(prepared.columns, start=1)}
+    wanted = {numbers[k]: k for k in asked if _sendable(prepared.columns[k].title)}
+    if not wanted:
+        return None
+    lines = []
+    for key, number in numbers.items():
+        column = prepared.columns[key]
+        heading = f'"{column.title}"' if _sendable(column.title) else "unknown heading"
+        facts = "".join(f"; {fact}" for fact in _facts(prepared, key, numbers))
+        lines.append(f"Column {number}: {_KINDS[column.kind]}; {heading}{facts}")
+    lines.append(f"Identify: {', '.join(str(number) for number in wanted)}")
+    return TableText("\n".join(lines), _KEY), wanted
+
+
 @dataclass
 class _Column:
     x0: float
     x1: float
-    fields: tuple[str, ...]  # On the line of the charge.
-    below: tuple[str, ...] = ()  # On the lines that continue it.
+    title: str = ""  # The words of the heading over it.
+    second: str = ""  # From a second line of headings.
+
+    @property
+    def person(self) -> bool:
+        return bool(_PERSON.search(f"{self.title} {self.second}"))
+
+    @property
+    def described(self) -> bool:
+        title = f"{self.title} {self.second}"
+        return bool(_BILLING_TEXT.search(title)) and not (self.person or _NOT_TEXT.search(title))
 
 
 @dataclass
 class _Open:
     """A row while its lines are being read."""
 
-    number: int
-    lines: list[int]
-    values: dict[str, str] = field(default_factory=dict)
+    page: int
+    cells: dict[tuple[int, int, str], str] = field(default_factory=dict)
+    words: list[Word] = field(default_factory=list)
     unread: set[str] = field(default_factory=set)
-    headed: bool = False  # Its date is from a heading above, not from its own lines.
 
-    def add(self, name: str, value: str) -> None:
-        if name in self.unread or self.values.setdefault(name, value) != value:
-            self.values.pop(name, None)
-            self.unread.add(name)
-
-    def close(self) -> Row:
-        values = {k: v for k, v in self.values.items() if k not in self.unread}
-        return Row(self.number, tuple(self.lines), values, frozenset(self.unread))
+    def add(self, at: int, depth: int, kind: str, value: str) -> None:
+        if self.cells.setdefault((at, depth, kind), value) != value:
+            self.unread.add(kind)
 
 
 def _plain(text: str) -> str:
     return " ".join(text.split()).strip(" .:#*").casefold()
 
 
-def _heading(cells: list[Cell]) -> list[_Column] | None:
-    """The columns of a charge table, if this line is its heading.
-
-    A charge table names an amount, what was charged for (a description or a code)
-    and at least one more thing about a charge. A summary box or coupon does not.
-    """
-    columns = [
-        _Column(cell.x0, cell.words[-1].x1, _HEADINGS.get(_plain(cell.text), ())) for cell in cells
-    ]
-    fields = [name for column in columns for name in column.fields]
-    if (
-        sum(bool(column.fields) for column in columns) >= 3
-        and "billed" in fields
-        and ("description" in fields or "code" in fields)
-        and {"date", "time", "code", "units"} & set(fields)
-    ):
-        return columns
-    return None
-
-
-def _stacked(columns: list[_Column], cells: list[Cell]) -> bool:
-    """Whether this is a second line of headings; if so, it is added to the columns."""
-    pairs = []
-    for cell in cells:
-        fields = _HEADINGS.get(_plain(cell.text))
-        over = [c for c in columns if cell.x0 < c.x1 and cell.words[-1].x1 > c.x0]
-        if not fields or len(over) != 1:
-            return False
-        pairs.append((over[0], fields))
-    for column, fields in pairs:
-        column.below += fields
-    return bool(pairs)
-
-
-def _column_of(cell: Cell, columns: list[_Column]) -> _Column | None:
-    text = {"description", "code"}
-    for column in columns:
-        if text & set(column.fields) and abs(cell.x0 - column.x0) <= ALIGNED:
-            return column
-    left, right = cell.x0, cell.words[-1].x1
-    over = [c for c in columns if left < c.x1 + OVERLAP and right > c.x0 - OVERLAP]
-    if over:
-        return max(over, key=lambda c: min(right, c.x1) - max(left, c.x0))
-    before = [c for c in columns if c.x0 <= left]
-    return before[-1] if before else None
-
-
 def _codes(text: str, fields: set[str]) -> dict[str, str] | None:
-    """A cell of codes and modifiers only, as a column of that kind holds them."""
+    """A cell of codes and modifiers only."""
     found: dict[str, str] = {}
     modifiers = []
     for word in tokens(text):
@@ -204,22 +290,28 @@ def _codes(text: str, fields: set[str]) -> dict[str, str] | None:
     return found or None
 
 
-def _typed(text: str, fields: set[str]) -> dict[str, str] | None:
-    """What a cell holds, if all of it is something its column can hold."""
+def _typed(text: str, fields: set[str] = _TYPES) -> dict[str, str] | None:
+    """What a cell holds, if all of it is of a type that cannot carry a name."""
     if "date" in fields and (found := DATE.match(text)):
         rest = text[found.end() :].strip()
         if not rest:
             return {"date": found[0]}
         if "time" in fields and clock(rest):
             return {"date": found[0], "time": rest}
+    if "time" in fields and clock(text) and ":" in text:
+        return {"time": text}
+    if "money" in fields and MONEY.fullmatch(text) and amounts(text):
+        return {"money": text}
     if "time" in fields and clock(text):
         return {"time": text}
-    money = next((name for name in _MONEY_FIELDS if name in fields), None)
-    if money and MONEY.fullmatch(text) and amounts(text):
-        return {money: text}
-    if "units" in fields and re.fullmatch(r"\d{1,4}", text):
+    if "units" in fields and re.fullmatch(r"\d{1,3}", text):
         return {"units": text}
     return _codes(text, fields)
+
+
+def _leading_code(text: str) -> str | None:
+    code, _, rest = text.partition(" ")
+    return code if rest and CODE.fullmatch(code) and not code.isdigit() else None
 
 
 def _missed(text: str) -> set[str]:
@@ -239,40 +331,31 @@ def _missed(text: str) -> set[str]:
     return found
 
 
-def _read_line(
-    cells: list[Cell], columns: list[_Column], page: int, known: Identity, first: bool
-) -> tuple[list[tuple[str, str]], list[Word], set[str]]:
-    """The values, the words to send and the missed fields of one line of a row."""
-    values: list[tuple[str, str]] = []
-    words: list[Word] = []
-    missed: set[str] = set()
-    for cell in cells:
-        column = _column_of(cell, columns)
-        fields = set()
-        if column:
-            fields = set(column.fields if first else column.below or column.fields)
-            if not first and column.below:
-                fields |= set(column.fields) - set(_MONEY_FIELDS)
-        kept = redact(Line(page, cell.words), known).words
-        text = " ".join(word.text for word in kept)
-        found = _typed(text, fields)
-        aligned = column is not None and abs(cell.x0 - column.x0) <= ALIGNED
-        if not found and first and "description" in fields and aligned:
-            code, _, rest = text.partition(" ")
-            if CODE.fullmatch(code) and not code.isdigit() and rest:
-                found = {"code": code, "description": rest}
-            elif UNREADABLE not in text and not _typed(text, {"date", "time", "billed", "units"}):
-                found = {"description": text}
-        if found:
-            values += found.items()
-            words += kept
-        else:
-            missed |= _missed(cell.text)
-            # On a line that continues a row, loose words are likely more description.
-            text_column = column is not None and "description" in column.fields
-            if (text_column or not first) and re.search(r"[^\W\d_]{2}", DATE.sub("", cell.text)):
-                missed.add("description")
-    return values, words, missed
+def _column_of(left: float, right: float, columns: list[_Column]) -> int | None:
+    """The column that shares an edge with a cell, or else overlaps it the most."""
+    for at, column in enumerate(columns):
+        if abs(left - column.x0) <= ALIGNED or abs(right - column.x1) <= ALIGNED:
+            return at
+    over = {
+        at: min(right, column.x1) - max(left, column.x0)
+        for at, column in enumerate(columns)
+        if left < column.x1 and right > column.x0
+    }
+    return max(over, key=over.__getitem__) if over else None
+
+
+def _columns(rows: list[list[Cell]]) -> list[_Column]:
+    """Columns as the cells of the rows make them, the fullest row first."""
+    columns: list[_Column] = []
+    for cells in sorted(rows, key=len, reverse=True):
+        used: set[int] = set()
+        for cell in cells:
+            at = _column_of(cell.x0, cell.words[-1].x1, columns)
+            if at is None or at in used:
+                columns.append(_Column(cell.x0, cell.words[-1].x1))
+                at = len(columns) - 1
+            used.add(at)
+    return sorted(columns, key=lambda column: column.x0)
 
 
 def _totals(cells: list[Cell]) -> list[tuple[str, str, tuple[Word, ...]]]:
@@ -295,250 +378,468 @@ def _lone_date(text: str) -> bool:
     return bool(DATE.search(text)) and not re.sub(r"(?i)date|of|service|\W", "", rest)
 
 
-class TableText:
-    """The only text a model may be given. Only `prepare` can create one."""
+@dataclass
+class _Line:
+    """What one line is, before any table is found."""
 
-    def __init__(self, lines: list[Line], _key: object) -> None:
-        if _key is not _KEY:
-            raise TypeError("TableText comes only from prepare()")
-        self.lines = lines  # Lines that are not sent are empty.
-
-    def numbered(self) -> str:
-        """Numbered lines that keep the column layout."""
-        result = []
-        for number, line in enumerate(self.lines, start=1):
-            row = ""
-            for word in line.words:
-                column = round(word.x0 / POINTS_PER_CHARACTER)
-                row += " " * max(column - len(row), 1 if row else 0) + word.text
-            result.append(f"{number}|{row}")
-        return "\n".join(result)
-
-    def __repr__(self) -> str:
-        return f"TableText({len(self.lines)} lines)"
+    cells: list[Cell]
+    page: int
+    y: float
+    money: list[float]  # The right edge of each amount.
+    charge: bool  # Could print a charge.
+    keyed: bool  # Has a date or a code of its own.
+    total: bool  # A recognised total.
+    heading: bool  # Could be a line of column titles.
 
 
-_KEY = object()
+def _classify(line: Line, cells: list[Cell], dated: bool) -> _Line:
+    typed = [_typed(cell.text) or {} for cell in cells]
+    money = [c.words[-1].x1 for c, found in zip(cells, typed, strict=True) if "money" in found]
+    keyed = any({"date", "code"} & set(found) for found in typed) or any(
+        _leading_code(cell.text) for cell in cells
+    )
+    summing = _plain(cells[0].text) in _TOTAL_LABELS or bool(
+        _SUBTOTAL.search(line.text) or (not keyed and _SUMS_UP.search(line.text))
+    )
+    total = bool(_totals(cells)) and not keyed
+    return _Line(
+        cells,
+        line.page,
+        line.words[0].y0,
+        money,
+        bool(money) and (keyed or dated) and not summing and not total,
+        keyed,
+        total,
+        len(cells) >= HEADING_CELLS
+        and ":" not in line.text
+        and not any(c.isdigit() for c in line.text),
+    )
 
 
-@dataclass(frozen=True)
-class Prepared:
-    header: Header
-    text: TableText | None  # None when the table could not be recognised: send nothing.
-    charges: tuple[Row, ...]
-    totals: dict[str, Total]  # "charges", "adjustments", "insurancePaid", "patientDue".
-    unclear_totals: frozenset[str]  # Totals printed with two different amounts.
-    unread: tuple[int, ...]  # Lines with an amount that belong to no row or total.
-    month_first: bool
+def _within_rows(found: list[_Line]) -> None:
+    """A line right under a charge, at the pitch of a row, is part of it and not a heading.
 
-    @property
-    def rows(self) -> frozenset[int]:
-        """Line numbers, from 1, that each print one charge."""
-        return frozenset(row.number for row in self.charges)
+    Unless two of its cells are column titles this module knows.
+    """
+    last: _Line | None = None
+    for line in found:
+        if line.charge:
+            last = line
+        elif (
+            last
+            and line.page == last.page
+            and not line.total
+            and line.y - last.y <= LINE_PITCH
+            and sum(_plain(cell.text) in _HEADINGS for cell in line.cells) < 2
+        ):
+            line.heading, last = False, line
+        else:
+            last = None
 
 
-class _Table:
-    """Walks the lines of a document, keeping the state of the table being read."""
+def _runs(found: list[_Line]) -> list[tuple[list[int], bool]]:
+    """Charge lines that sit together, and whether a total precedes them on the page."""
+    runs: list[tuple[list[int], bool]] = []
+    open_run: list[int] | None = None
+    last_y, page, closed = 0.0, 0, False
+    for index, line in enumerate(found):
+        if line.page != page:
+            page, open_run, closed = line.page, None, False
+        if open_run and (line.y - last_y > ROW_GAP or line.heading):
+            open_run = None
+        if line.charge:
+            aligned = open_run and any(
+                abs(a - b) <= ALIGNED for i in open_run for a in found[i].money for b in line.money
+            )
+            if not aligned:
+                open_run = []
+                runs.append((open_run, closed))
+            open_run.append(index)  # type: ignore[union-attr]
+        elif line.total:
+            open_run, closed = None, closed or bool(runs)
+        last_y = line.y if open_run else last_y
+    return runs
 
-    def __init__(self, lines: list[Line], known: Identity) -> None:
-        self.known = known
-        self.sent: list[tuple[Word, ...]] = [() for _ in lines]
-        self.rows: list[_Open] = []
-        self.totals: dict[str, set[str]] = {}
-        self.total_at: dict[str, Total] = {}
-        self.unread: list[int] = []
-        self.page = 0
-        self.columns: list[_Column] | None = None  # None outside a table.
-        self.heading_at = -2
-        self.last_y = 0.0
-        self.day: tuple[str, int] | None = None  # A date heading and its line.
-        self.row: _Open | None = None
-        self.closed_page = 0  # A page on which a total has ended a table.
-        self.seen_heading = False
 
-    def read(self, index: int, line: Line, cells: list[Cell], before: str) -> None:
-        y = line.words[0].y0
-        if line.page != self.page:
-            self.page, self.columns, self.row = line.page, None, None
-        if self.columns and y - self.last_y > ROW_GAP:
-            self.columns = self.row = None
+class _Reading:
+    """Takes the rows, their columns and the unread lines from each run."""
 
-        columns = _heading(cells)
-        # A list of payments can be headed like charges.
-        titled = "payment" in before.casefold() and not amounts(before)
-        if columns and not titled:
-            coded = any("code" in column.fields for column in columns)
-            if self.closed_page != line.page or coded:
-                self.columns, self.heading_at, self.last_y = columns, index, y
-                self.day = self.row = None
-                self.seen_heading = True
-                self.sent[index] = tuple(
-                    word
-                    for cell in cells
-                    if _HEADINGS.get(_plain(cell.text))
-                    for word in cell.words
+    def __init__(self, lines: list[Line], found: list[_Line], known: Identity) -> None:
+        self.lines, self.found, self.known = lines, found, known
+        self.opened: list[
+            tuple[
+                dict[tuple[int, int, str], str],
+                int,
+                tuple[float, float, float, float],
+                frozenset[str],
+            ]
+        ] = []
+        self.all: list[_Column] = []  # The columns of the document.
+        self.done: set[int] = set()  # Lines that are accounted for.
+        self.spans: list[tuple[int, int]] = []  # First and last line of each table.
+        self.starts: set[float] = set()  # Where the text of rows begins.
+        self.recent = date.min
+        self.unread_lines = 0
+
+    def masked(self, page: int, words: tuple[Word, ...]) -> str:
+        return " ".join(word.text for word in redact(Line(page, words), self.known).words)
+
+    def old(self, value: str) -> bool:
+        day = next(dates(value), None)
+        return day is not None and (self.recent - day).days > OLD_DAYS
+
+    def heading_of(self, first: int) -> list[int]:
+        """The lines that may head a table, the upper one first.
+
+        Where two such lines are stacked, the lower one may as well be data.
+        """
+        for index in range(first - 1, max(first - 6, -1), -1):
+            line = self.found[index]
+            if line.page != self.found[first].page or self.found[first].y - line.y > ROW_GAP:
+                break
+            if line.charge:
+                break
+            if line.heading:
+                block = [index]
+                while (
+                    index
+                    and self.found[index - 1].heading
+                    and self.found[index - 1].page == line.page
+                    and self.found[index].y - self.found[index - 1].y <= LINE_PITCH
+                ):
+                    index -= 1
+                    block.insert(0, index)
+                return block
+        return []
+
+    def aligned(self, rows: list[int]) -> list[int]:
+        """A line with neither a date nor a code must line its text up with another row."""
+        starts = {i: {c.x0 for c in self.found[i].cells if _typed(c.text) is None} for i in rows}
+        return [
+            i
+            for i in rows
+            if self.found[i].keyed
+            or any(
+                abs(a - b) <= ALIGNED
+                for other in rows
+                if other != i
+                for a in starts[i]
+                for b in starts[other]
+            )
+        ]
+
+    def run(self, rows: list[int], after_total: bool) -> None:
+        block = self.heading_of(rows[0])
+        heading = block[0] if block else None
+        if heading:
+            above = self.lines[heading - 1].text
+            if "payment" in above.casefold() and not amounts(above):
+                return  # A list of payments can be headed like charges.
+        rows = self.aligned(rows)
+        if not rows:
+            return
+        columns = _columns([self.found[i].cells for i in rows])
+        heading = next((i for i in block if self.titles(i, columns)), None)
+        second = None
+        if heading is not None:
+            self.entitle(columns, heading)
+            under = heading + 1
+            if (
+                under not in rows
+                and self.found[under].y - self.found[heading].y <= HEADING_PITCH
+                and not any(c.isdigit() for c in self.lines[under].text)
+            ):
+                second = under
+                self.entitle(columns, under, second=True)
+        cells = [c for i in rows for c in self.found[i].cells]
+        coded = any("code" in (_typed(c.text) or {}) for c in cells)
+        named = any(c.described or _HEADINGS.get(_plain(c.title)) == "code" for c in columns)
+        if (len(rows) < 2 and not named) or (after_total and not coded):
+            return
+        start = rows[0] if heading is None else heading + 1
+        while heading is None and start and _lone_date(self.lines[start - 1].text):
+            start -= 1
+        opened = self.read(start, rows, columns, second)
+        self.close(opened, columns, second is not None)
+        self.done.update(i for i in (heading, second) if i is not None)
+        self.spans.append((start if heading is None else heading, max(self.done)))
+
+    def titles(self, index: int, columns: list[_Column]) -> bool:
+        """Whether a line's cells sit over enough of the columns to be their headings."""
+        over = {_column_of(cell.x0, cell.words[-1].x1, columns) for cell in self.found[index].cells}
+        return len(over - {None}) >= min(HEADING_CELLS, len(columns))
+
+    def entitle(self, columns: list[_Column], index: int, second: bool = False) -> None:
+        for cell in self.found[index].cells:
+            at = _column_of(cell.x0, cell.words[-1].x1, columns)
+            if at is None:
+                continue
+            title = self.masked(self.found[index].page, cell.words)
+            if second:
+                columns[at].second = title
+            else:
+                columns[at].title = f"{columns[at].title} {title}".strip()
+
+    def read(
+        self, start: int, rows: list[int], columns: list[_Column], second: int | None
+    ) -> list[_Open]:
+        """Walk the table and give each line of it to its row."""
+        opened: list[_Open] = []
+        day: str | None = None
+        row: _Open | None = None
+        headed = False  # The row's date is from a heading above it.
+        last_y, depth = 0.0, 0
+        for index in range(start, len(self.lines)):
+            line, text = self.found[index], self.lines[index].text
+            if line.page != self.found[rows[0]].page:
+                break
+            if index in rows:
+                row, depth, last_y = _Open(line.page), 0, line.y
+                opened.append(row)
+                self.read_line(index, row, columns, 0)
+                headed = bool(day) and not any(kind == "date" for _, _, kind in row.cells)
+                if headed:
+                    row.cells[-1, 0, "date"] = str(day)
+                continue
+            if index > rows[-1] and (not row or line.y - last_y > LINE_PITCH):
+                break
+            if index == second:
+                continue
+            if _SUBTOTAL.search(text) or line.total or line.heading:
+                row, last_y = None, line.y
+                if index > rows[-1]:
+                    break
+                continue
+            if _lone_date(text) and not self.second_date(index, row, columns, last_y):
+                day, row, last_y = self.date_heading(index), None, line.y
+                continue
+            if not row or line.y - last_y > LINE_PITCH or self.charges_again(line, columns):
+                row = None  # Not part of the row above; perhaps a charge that was not read.
+                if DATE.search(text):
+                    day = None  # A date that is not understood ends the one above.
+                continue
+            depth, last_y = depth + 1, line.y
+            before = set(row.unread)
+            self.read_line(index, row, columns, depth)
+            if "date" in row.unread - before:
+                day = None  # It may be the heading of the rows that follow.
+                if headed:
+                    row.unread.discard("date")
+        return opened
+
+    def charges_again(self, line: _Line, columns: list[_Column]) -> bool:
+        billed = [c.x1 for c in columns if _HEADINGS.get(_plain(c.title)) == "billed"]
+        return any(abs(x - edge) <= ALIGNED for x in line.money for edge in billed)
+
+    def read_line(self, index: int, row: _Open, columns: list[_Column], depth: int) -> None:
+        """Add the values of one line to its row."""
+        found_any = False
+        for cell in self.found[index].cells:
+            at = _column_of(cell.x0, cell.words[-1].x1, columns)
+            column = columns[at] if at is not None else _Column(cell.x0, cell.words[-1].x1)
+            if at is None and depth:
+                columns.append(column)  # Only continuing lines hold something here.
+                at = len(columns) - 1
+            text = self.masked(row.page, cell.words)
+            typed = _typed(text) or {}
+            if "money" in typed:
+                found = {"amount": text} if at is not None else {}
+            elif column.person:
+                continue  # Nothing about a person is read, whatever it looks like.
+            elif typed:
+                found = {} if "date" in typed and self.old(typed["date"]) else typed
+                title = _HEADINGS.get(_plain(column.title))
+                if title == "modifiers" and _TWO_DIGITS.fullmatch(text):
+                    found = {"modifiers": text}
+            else:
+                code = _leading_code(text)
+                found = {"code": code} if code else {}
+                if depth == 0 and UNREADABLE not in text:
+                    found["text"] = text.partition(" ")[2] if code else text
+                else:
+                    row.unread |= _missed(cell.text) - {"amount", "code" if code else ""}
+                    if re.search(r"[^\W\d_]{2}", DATE.sub("", cell.text)):
+                        row.unread.add("description")
+            if found and at is not None:
+                found_any = True
+                row.words += cell.words
+                for kind, value in found.items():
+                    row.add(at, depth, kind, value)
+            elif typed or at is None:
+                row.unread |= _missed(cell.text) - {"amount"}
+        if found_any:
+            self.done.add(index)
+
+    def close(self, opened: list[_Open], columns: list[_Column], titled: bool) -> None:
+        """Keep the rows, numbering their columns as those of earlier tables."""
+        seen = Counter(key for row in opened for key in row.cells if key[1] and key[2] == "amount")
+        for key, count in seen.items():
+            # An amount on a continuing line counts only where rows are printed that way.
+            if not titled and count < max(2, len(opened) / 2):
+                for row in opened:
+                    if row.cells.pop(key, None):
+                        self.unread_lines += 1
+        same: dict[int, int] = {-1: -1}  # A column of this table to one of the document.
+        for at, column in enumerate(columns):
+            known = _column_of(column.x0, column.x1, self.all)
+            if known is None or known in same.values():
+                self.all.append(column)
+                known = len(self.all) - 1
+            elif not self.all[known].title:
+                self.all[known].title, self.all[known].second = column.title, column.second
+            same[at] = known
+        for row in opened:
+            x0, y0 = min(w.x0 for w in row.words), min(w.y0 for w in row.words)
+            x1, y1 = max(w.x1 for w in row.words), max(w.y1 for w in row.words)
+            cells = {(same[at], depth, kind): v for (at, depth, kind), v in row.cells.items()}
+            self.opened.append((cells, row.page, (x0, y0, x1, y1), frozenset(row.unread)))
+
+    def collect(self) -> tuple[tuple[Row, ...], dict[str, Column]]:
+        """The rows of every table, and what each of their columns is."""
+        columns = {}
+        for at, depth, kind in sorted({key for cells, *_ in self.opened for key in cells}):
+            column = self.all[at] if at >= 0 else _Column(0, 0)
+            title = column.second if depth and column.second else column.title
+            numbers = [c[at, depth, kind] for c, *_ in self.opened if (at, depth, kind) in c]
+            columns[f"{at}.{depth}.{kind}"] = Column(
+                at,
+                kind,
+                title,
+                _HEADINGS.get(_plain(title)),
+                column.person,
+                kind == "text" and column.described,
+                kind == "units" and all(_TWO_DIGITS.fullmatch(n) for n in numbers),
+            )
+        rows = tuple(
+            Row(page, box, {f"{a}.{d}.{k}": v for (a, d, k), v in cells.items()}, unread)
+            for cells, page, box, unread in self.opened
+        )
+        return rows, columns
+
+    def second_date(
+        self, index: int, row: _Open | None, columns: list[_Column], last_y: float
+    ) -> bool:
+        """Whether a date alone on a line is the second line of the row above."""
+        words = self.lines[index].words
+        return bool(
+            row
+            and not any(kind == "date" for _, _, kind in row.cells)
+            and words[0].y0 - last_y < HEADING_PITCH
+            and any(
+                _HEADINGS.get(_plain(c.title)) == "date"
+                and words[0].x0 < c.x1
+                and words[-1].x1 > c.x0
+                for c in columns
+            )
+        )
+
+    def date_heading(self, index: int) -> str | None:
+        found = DATE.search(self.lines[index].text)
+        if not found or self.old(found[0]):
+            return None
+        self.done.add(index)
+        return " ".join(found[0].split())
+
+    def total_like(self, index: int) -> bool:
+        """A label and amount that stand apart from where the text of rows begins."""
+        line = self.found[index]
+        return not line.keyed and not any(
+            abs(c.x0 - x) <= ALIGNED for c in line.cells for x in self.starts
+        )
+
+    def unread(self, rows: set[int]) -> int:
+        if not self.spans:
+            return 0
+        self.starts = {c.x0 for i in rows for c in self.found[i].cells if _typed(c.text) is None}
+        count = self.unread_lines
+        for index, line in enumerate(self.lines):
+            found = self.found[index]
+            if index in rows | self.done or found.total or not amounts(line.text):
+                continue
+            if _SUBTOTAL.search(line.text) or index < self.spans[0][0] or self.total_like(index):
+                continue
+            inside = any(
+                a <= index
+                and (
+                    index <= b
+                    or (found.page == self.found[b].page and found.y - self.found[b].y <= ROW_GAP)
                 )
-                return
-        if self.columns and self.heading_at == index - 1 and y - self.last_y <= HEADING_PITCH:
-            if _stacked(self.columns, cells):
-                self.heading_at, self.last_y = index, y
-                self.sent[index] = line.words
-                return
-        if _SUBTOTAL.search(line.text):
-            self.row = None
-            self.last_y = y
-            return
-        if self.columns and self._row_starts(index, line, cells):
-            return
-        if found := _totals(cells):
-            for kind, amount, words in found:
-                self.totals.setdefault(kind, set()).add(amount)
-                self.total_at[kind] = Total(
-                    amount,
-                    line.page,
-                    min(w.x0 for w in words),
-                    min(w.y0 for w in words),
-                    max(w.x1 for w in words),
-                    max(w.y1 for w in words),
-                )
-            if self.rows and self.columns:
-                self.columns, self.closed_page = None, line.page
-            self.row = None
-            return
-        if self.columns and self._date_heading(index, line):
-            return
-        if self.columns and self.row and y - self.last_y <= LINE_PITCH:
-            self._continue(index, line, cells)
-            return
-        self.row = None
-        if DATE.search(line.text):
-            self.day = None  # A date that is not understood ends the one above.
-        if amounts(line.text) and (
-            self.columns or (self.seen_heading and {"code", "date"} & _missed(line.text))
-        ):
-            self.unread.append(index + 1)
+                for a, b in self.spans
+            )
+            count += bool(inside or {"code", "date"} & _missed(line.text))
+        return count
 
-    def _row_starts(self, index: int, line: Line, cells: list[Cell]) -> bool:
-        values, words, missed = _read_line(cells, self.columns or [], line.page, self.known, True)
-        names = {name for name, _ in values}
-        has_day = self.day is not None
-        if "billed" not in names or not (
-            {"date", "code", "units"} & names or ("description" in names and has_day)
-        ):
-            return False
-        # "Total for ..." under a description column is not a charge, and may name someone.
-        first = _plain(cells[0].text)
-        if first in _TOTAL_LABELS or (not {"date", "code"} & names and _SUMS_UP.search(line.text)):
-            return False
-        if "date" in names:
-            missed = missed - {"date"}  # Another column's date, such as a birth date.
-        row = _Open(index + 1, [index + 1], unread=missed - {"amount"})
-        for name, value in values:
-            row.add(name, value)
-        if self.day and "date" not in row.values and "date" not in row.unread:
-            row.values["date"], row.headed = self.day[0], True
-        self.rows.append(row)
-        self.row, self.last_y = row, line.words[0].y0
-        self.sent[index] = tuple(words)
-        return True
 
-    def _date_heading(self, index: int, line: Line) -> bool:
-        if not _lone_date(line.text):
-            return False
-        found = DATE.search(line.text)
-        if not found:
-            return False
-        value = " ".join(line.text[found.start() : found.end()].split())
-        dated = [c for c in self.columns or [] if "date" in c.fields]
-        # A row printed on two lines can have its date on the second.
-        if (
-            self.row
-            and "date" not in self.row.values
-            and line.words[0].y0 - self.last_y < HEADING_PITCH
-            and any(line.words[0].x0 < c.x1 and line.words[-1].x1 > c.x0 for c in dated)
-        ):
-            return False
-        self.day, self.row, self.last_y = (value, index), None, line.words[0].y0
-        words = line.words
-        self.sent[index] = redact(
-            Line(
-                line.page,
-                (Word(value, words[0].x0, words[0].y0, words[-1].x1, words[-1].y1),),
-            ),
-            self.known,
-        ).words
-        return True
-
-    def _continue(self, index: int, line: Line, cells: list[Cell]) -> None:
-        if not self.row:
-            return
-        columns = self.columns or []
-        values, words, missed = _read_line(cells, columns, line.page, self.known, False)
-        if any(name == "billed" and name in self.row.values for name, _ in values):
-            # A second charge amount: another charge that could not be read.
-            self.unread.append(index + 1)
-            self.row = None
-            return
-        if "date" in missed:
-            self.day = None  # It may be the heading of the rows that follow.
-            if self.row.headed:
-                missed = missed - {"date"}
-        self.row.unread |= missed - {"amount"}
-        for name, value in values:
-            self.row.add(name, value)
-        if words:
-            self.row.lines.append(index + 1)
-            self.sent[index] = tuple(words)
-        elif "amount" in missed:
-            self.unread.append(index + 1)
-        self.last_y = line.words[0].y0
+def _impersonal(value: str | None, known: Identity) -> str | None:
+    """A name to store, unless it holds anything that identifies the person."""
+    if value is None:
+        return None
+    words = tuple(Word(word, 0, 0, 0, 0) for word in value.split())
+    # A town or street word alone is in many organisations' names, so it does not count.
+    names = {word: kind for word, kind in known.words.items() if kind != "ADDRESS"}
+    masked = redact(Line(1, words), replace(known, words=names)).text
+    return value if masked == " ".join(value.split()) else None
 
 
 def prepare(lines: list[Line]) -> Prepared:
     cells = split(lines)
     month_first = not is_day_first(" ".join(line.text for line in lines))
     header, numbers = read_header(cells, month_first=month_first)
-    table = _Table(lines, identity(cells, numbers))
-    for index, line in enumerate(lines):
-        table.read(index, line, cells[index], lines[index - 1].text if index else "")
-
-    totals = {k: table.total_at[k] for k, seen in table.totals.items() if len(seen) == 1}
-    unclear = frozenset(k for k, seen in table.totals.items() if len(seen) > 1)
-    charges = tuple(row.close() for row in table.rows)
-    text = TableText(
-        [Line(line.page, words) for line, words in zip(lines, table.sent, strict=True)], _KEY
+    known = identity(cells, numbers)
+    header = replace(
+        header, provider=_impersonal(header.provider, known), plan=_impersonal(header.plan, known)
     )
+
+    found: list[_Line] = []
+    totals: dict[str, set[str]] = {}
+    total_at: dict[str, Total] = {}
+    dated_page = 0  # A page with a date printed on its own, above its rows.
+    for line, row in zip(lines, cells, strict=True):
+        dated_page = line.page if _lone_date(line.text) else dated_page
+        found.append(_classify(line, row, dated_page == line.page))
+        if found[-1].charge:
+            continue
+        for kind, amount, words in _totals(row):
+            totals.setdefault(kind, set()).add(amount)
+            total_at[kind] = Total(
+                amount,
+                line.page,
+                min(w.x0 for w in words),
+                min(w.y0 for w in words),
+                max(w.x1 for w in words),
+                max(w.y1 for w in words),
+            )
+
+    reading = _Reading(lines, found, known)
+    soon = date.today() + timedelta(days=365)  # A birth year can read as a future one.
+    every = [d for line in lines for d in dates(line.text, month_first=month_first) if d <= soon]
+    reading.recent = max(every, default=date.min)
+    taken: set[int] = set()
+    _within_rows(found)
+    for rows, after_total in _runs(found):
+        before = len(reading.opened)
+        reading.run(rows, after_total)
+        if len(reading.opened) > before:
+            taken.update(reading.aligned(rows))
+
+    one = {k: total_at[k] for k, seen in totals.items() if len(seen) == 1}
+    unclear = frozenset(k for k, seen in totals.items() if len(seen) > 1)
+    charges, columns = reading.collect()
     if not charges:
         # A bill without a charge table has totals and no other amounts.
-        other = any(
-            amounts(line.text) and not _totals(row) for line, row in zip(lines, cells, strict=True)
-        )
-        if table.seen_heading or other or not totals:
-            return Prepared(header, None, (), {}, unclear, (), month_first)
-    return Prepared(header, text, charges, totals, unclear, tuple(table.unread), month_first)
-
-
-def _to_json(prepared: Prepared) -> dict[str, object]:
-    header = asdict(prepared.header)
-    if header["statement_date"]:
-        header["statement_date"] = header["statement_date"].isoformat()
-    lines = None
-    if prepared.text:
-        lines = [
-            [line.page, [[w.text, w.x0, w.y0, w.x1, w.y1] for w in line.words]]
-            for line in prepared.text.lines
-        ]
-    return {
-        "header": header,
-        "lines": lines,
-        "charges": [
-            [row.number, row.lines, row.values, sorted(row.unread)] for row in prepared.charges
-        ],
-        "totals": {kind: asdict(total) for kind, total in prepared.totals.items()},
-        "unclear_totals": sorted(prepared.unclear_totals),
-        "unread": prepared.unread,
-        "month_first": prepared.month_first,
-    }
+        other = any(amounts(x.text) and not _totals(c) for x, c in zip(lines, cells, strict=True))
+        if other or not one:
+            return Prepared(header, False, (), {}, {}, unclear, 0, month_first)
+    return Prepared(
+        header,
+        True,
+        charges,
+        columns,
+        one,
+        unclear,
+        reading.unread(taken),
+        month_first,
+    )
 
 
 def prepare_pdf(data: bytes, *, timeout: float = TIMEOUT_SECONDS) -> Prepared:
@@ -547,21 +848,30 @@ def prepare_pdf(data: bytes, *, timeout: float = TIMEOUT_SECONDS) -> Prepared:
     header = result["header"]
     if header["statement_date"]:
         header["statement_date"] = date.fromisoformat(header["statement_date"])
-    text = None
-    if result["lines"] is not None:
-        text = TableText(
-            [Line(page, tuple(Word(*word) for word in words)) for page, words in result["lines"]],
-            _KEY,
-        )
     return Prepared(
         Header(**header),
-        text,
-        tuple(Row(n, tuple(at), values, frozenset(u)) for n, at, values, u in result["charges"]),
+        result["readable"],
+        tuple(
+            Row(r["page"], tuple(r["box"]), r["cells"], frozenset(r["unread"]))
+            for r in result["charges"]
+        ),
+        {key: Column(**column) for key, column in result["columns"].items()},
         {kind: Total(**total) for kind, total in result["totals"].items()},
         frozenset(result["unclear_totals"]),
-        tuple(result["unread"]),
+        result["unread"],
         result["month_first"],
     )
+
+
+def _to_json(prepared: Prepared) -> dict[str, object]:
+    result = asdict(prepared)
+    header = result["header"]
+    if header["statement_date"]:
+        header["statement_date"] = header["statement_date"].isoformat()
+    for row in result["charges"]:
+        row["unread"] = sorted(row["unread"])
+    result["unclear_totals"] = sorted(prepared.unclear_totals)
+    return result
 
 
 if __name__ == "__main__":

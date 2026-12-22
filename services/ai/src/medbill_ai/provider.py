@@ -1,8 +1,7 @@
 """The model behind a small interface, and its Gemini implementation.
 
-A provider accepts `TableText` only, which holds the charge cells with
-personal details removed. Anything else is a type error here and a runtime error
-below.
+A provider accepts `TableText` only, which describes the columns of a table and holds
+no value from any cell. Anything else is a type error here and a runtime error below.
 
 No automated test calls the live service.
 """
@@ -25,7 +24,7 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TIMEOUT_SECONDS = 60  # For one whole call, however slowly the bytes arrive.
 MAX_REPLY_BYTES = 1_000_000
-MAX_OUTPUT_TOKENS = 40_000  # Room for the 500 rows that extraction accepts.
+MAX_OUTPUT_TOKENS = 2_000  # A field name for each of a few columns, and any thinking.
 
 
 TEMPORARY_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -109,7 +108,7 @@ class Gemini:
 
     def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
         if not isinstance(document, TableText):
-            raise TypeError("Only a prepared charge table may be sent to a model")
+            raise TypeError("Only a prepared question may be sent to a model")
         body = {
             "systemInstruction": {"parts": [{"text": instructions}]},
             "contents": [{"role": "user", "parts": [{"text": document.numbered()}]}],

@@ -6,19 +6,22 @@ from email.message import Message
 from typing import Any
 
 import pytest
-from ai_fakes import ITEM, charges, make_pdf, rows
+from ai_fakes import line, make_pdf, rows
 from medbill_ai import provider
 from medbill_ai.pdf import parse
 from medbill_ai.provider import DEFAULT_MODEL, Gemini, ProviderError, Transport
-from medbill_ai.table import TableText, prepare
+from medbill_ai.table import TableText, prepare, question
 
 
 @pytest.fixture(scope="module")
 def document() -> TableText:
-    pdf = make_pdf(rows("Patient: Jane Testperson") + charges(ITEM))
-    text = prepare(parse(pdf)).text
-    assert text
-    return text
+    at = (40.0, 130.0, 220.0, 380.0, 460.0)
+    page = line(200, "Date", "Code", "Description", "Zorp", "Plimsy", at=at)
+    page += line(218, "2026-10-14", "DEMO-301", "Chest image", "$10.00", "$140.00", at=at)
+    prepared = prepare(parse(make_pdf(rows("Patient: Jane Testperson") + page)))
+    ask = question(prepared, list(prepared.columns))
+    assert ask
+    return ask[0]
 
 
 def saved(finish: str = "STOP", text: str = '{"a": 1}') -> bytes:
@@ -31,7 +34,7 @@ def complete(transport: Transport, document: TableText) -> str:
     return Gemini("test-key", "some-model", transport).complete("do", document, {"type": "object"})
 
 
-def test_request_holds_the_table_text_and_asks_for_json(document: TableText) -> None:
+def test_request_holds_the_question_and_asks_for_json(document: TableText) -> None:
     seen: list[urllib.request.Request] = []
 
     def transport(request: urllib.request.Request) -> bytes:
