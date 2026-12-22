@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import type { CaseDetail } from "@/lib/api/client";
+import { focusContent } from "@/lib/focus";
 import { isInProgress, NOTHING_YET, watchCase, type CaseProblem } from "@/lib/watch-case";
 import { describeField, resultHeadline } from "@/lib/words";
 import { CaseResult } from "./case-result";
 import { Documents } from "./documents";
-import type { MarkedItem, Selection } from "./marks";
+import { unclearItemId, type MarkedItem, type Selection } from "./marks";
 import { Message } from "./message";
 import { WakingNotice } from "./waking-notice";
 
@@ -19,8 +20,14 @@ export function CaseView({ apiUrl, caseId }: { apiUrl: string; caseId: string })
   useEffect(() => watchCase(apiUrl, caseId, setWatched), [apiUrl, caseId, attempt]);
 
   function tryAgain() {
+    focusContent();
     setWatched((current) => ({ ...current, problem: undefined }));
     setAttempt(attempt + 1);
+  }
+
+  function endSession() {
+    focusContent();
+    setWatched((current) => ({ ...current, problem: "session_expired" }));
   }
 
   const { detail, events, retrying, problem } = watched;
@@ -41,6 +48,7 @@ export function CaseView({ apiUrl, caseId }: { apiUrl: string; caseId: string })
   const selected = items.findIndex((item) => item.id === selection?.itemId);
   return (
     <main className="mx-auto max-w-[88rem] pb-20 wide:px-8">
+      <title>{`${headline(detail)} | medbill-audit`}</title>
       <div className="px-5 pt-7 pb-6 wide:px-0 wide:pt-9">
         <p className="text-muted">{detail.case.title}</p>
         <h1 className="page-title mt-1">{headline(detail)}</h1>
@@ -59,8 +67,9 @@ export function CaseView({ apiUrl, caseId }: { apiUrl: string; caseId: string })
           items={items}
           selection={selection}
           onSelect={setSelection}
+          onSessionExpired={endSession}
         />
-        <div className="px-5 pt-7 wide:px-0 wide:pt-0">
+        <div className="px-5 pt-7 wrap-anywhere wide:px-0 wide:pt-0">
           <CaseResult
             detail={detail}
             events={events}
@@ -100,8 +109,8 @@ function markedItems(detail: CaseDetail | undefined): MarkedItem[] {
   if (!detail) return [];
   const { status } = detail.case;
   if (status === "needs_review") {
-    return (detail.unclearFields ?? []).map(({ path, evidence }) => ({
-      id: path,
+    return (detail.unclearFields ?? []).map(({ path, evidence }, index) => ({
+      id: unclearItemId(index),
       name: `Unclear value: ${describeField(path)}`,
       evidence: evidence ? [evidence] : [],
     }));

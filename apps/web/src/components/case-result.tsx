@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { CaseDetail, CaseEvent } from "@/lib/api/client";
 import { isInProgress } from "@/lib/watch-case";
 import { Checks } from "./checks";
-import type { Selection } from "./marks";
+import { unclearItemId, type Selection } from "./marks";
 import { FindingNote, UnclearNote } from "./notes";
 import { Progress } from "./progress";
 
@@ -122,7 +122,8 @@ function NeedsReview({ detail, selection, onSelect }: { detail: CaseDetail } & S
       <ol className="mt-5 border-t border-rule">
         {(detail.unclearFields ?? []).map((field, index) => (
           <UnclearNote
-            key={field.path}
+            key={unclearItemId(index)}
+            itemId={unclearItemId(index)}
             number={index + 1}
             field={field}
             selection={selection}

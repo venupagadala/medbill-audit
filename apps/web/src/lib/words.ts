@@ -126,7 +126,9 @@ const FIELD_NAMES: Record<string, string> = {
 /** Turns a JSON Pointer such as /bill/lines/0/chargeCents into plain words. */
 export function describeField(path: string): string {
   const [, document, ...rest] = path.split("/");
-  const field = FIELD_NAMES[rest.at(-1) ?? ""] ?? "a value";
   const place = document === "eob" ? DOCUMENT_NAMES.eob : DOCUMENT_NAMES.bill;
+  // "-" stands for printed lines that are not in the list.
+  if (rest[0] === "lines" && rest[1] === "-") return `${place}: some printed lines were left out`;
+  const field = FIELD_NAMES[rest.at(-1) ?? ""] ?? "a value";
   return rest[0] === "lines" ? `${place}, line ${Number(rest[1]) + 1}: ${field}` : `${place}: ${field}`;
 }

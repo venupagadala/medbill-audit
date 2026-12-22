@@ -1,6 +1,8 @@
 import type { Locator } from "@playwright/test";
-import { bill, eob, findings } from "./sample-results";
-import { documentPage, expect, PHONE, READY, test } from "./support";
+import { WEB_URL } from "../playwright.config";
+import { buildPdf } from "./pdf";
+import { audit, bill, eob, findings } from "./sample-results";
+import { documentPage, expect, expectFocusKept, expectFocusOnContent, PHONE, READY, test } from "./support";
 
 const PAGE_WIDTH = 612; // US Letter in PDF points
 const FIRST_LINE = findings[0].evidence[0].box;
@@ -122,5 +124,85 @@ test("a document that fails to load can be tried again without losing the findin
   await expect(page.getByRole("heading", { name: "4 possible errors" })).toBeVisible();
   await page.unroute(address);
   await page.getByRole("button", { name: "Try again" }).click();
+  await expectFocusKept(page);
   await expect(documentPage(page, "Hospital bill")).toContainText("Medical supplies");
+  await expectFocusKept(page);
 });
+
+test("loading a document again after the session ended says that it ended", async ({
+  page,
+  openCase,
+  saveResults,
+  database,
+}) => {
+  const address = "**/documents/bill";
+  await page.route(address, (route) => route.abort());
+  const caseId = await openCase();
+  await saveResults(caseId, READY);
+  await expect(page.getByText("The hospital bill could not be loaded.")).toBeVisible();
+  // The page must have stopped asking, so that only the document can notice.
+  await expect(page.getByRole("heading", { name: "4 possible errors" })).toBeVisible();
+  await database.query(
+    "UPDATE app.sessions SET expires_at = now() WHERE id = (SELECT session_id FROM app.cases WHERE id = $1)",
+    [caseId],
+  );
+  await page.unroute(address);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Your private session has ended" })).toBeVisible();
+  await expectFocusOnContent(page);
+});
+
+test("marks and text belong to their own page, also when it is turned", async ({
+  page,
+  openCase,
+  saveResults,
+}) => {
+  // The samples have one upright page, so the document is made here.
+  const rotations = [0, 90, 180, 270] as const;
+  await page.route("**/documents/bill", (route) =>
+    route.fulfill({
+      contentType: "application/pdf",
+      headers: { "Access-Control-Allow-Origin": WEB_URL },
+      body: buildPdf(rotations.map((rotate) => ({ text: `Turned ${rotate}`, rotate }))),
+    }),
+  );
+  await saveResults(await openCase(), {
+    ...READY,
+    audit: {
+      ...audit,
+      findings: [{ ...findings[0], evidence: [{ document: "bill", page: 2, box: FIRST_LINE }] }],
+    },
+  });
+  const sheet = (number: number) =>
+    page.getByRole("group", { name: `Hospital bill, page ${number} of 4` });
+  await expect(sheet(2).getByRole("button", { name: /^Note 1/ })).toBeAttached();
+  await expect(page.getByRole("button", { name: /^Note 1/ })).toHaveCount(1);
+
+  for (const [index, rotate] of rotations.entries()) {
+    const text = sheet(index + 1).getByText(`Turned ${rotate}`);
+    // The distance between the middle of the print and the middle of the text.
+    await expect.poll(() => text.evaluate(distanceFromPrint), `turned ${rotate}`).toBeLessThan(4);
+  }
+});
+
+/** In CSS pixels. Reads the picture of the page to find the print. */
+function distanceFromPrint(text: Element): number {
+  const canvas = text.closest(".sheet")!.querySelector("canvas");
+  if (!canvas) return Infinity;
+  const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+  const [xs, ys]: [number[], number[]] = [[], []];
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i] >= 128) continue;
+    xs.push((i / 4) % canvas.width);
+    ys.push(Math.floor(i / 4 / canvas.width));
+  }
+  const middle = (values: number[]) =>
+    (values.reduce((a, b) => Math.min(a, b)) + values.reduce((a, b) => Math.max(a, b))) / 2;
+  const page = canvas.getBoundingClientRect();
+  const box = text.getBoundingClientRect();
+  const scale = page.width / canvas.width;
+  return Math.hypot(
+    page.left + middle(xs) * scale - (box.left + box.width / 2),
+    page.top + middle(ys) * scale - (box.top + box.height / 2),
+  );
+}

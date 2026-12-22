@@ -183,6 +183,47 @@ test("on a phone the document stays in view beside the chosen finding", async ({
     .toBeGreaterThanOrEqual(documents.y + documents.height);
 });
 
+for (const [width, height] of [
+  [667, 375],
+  [740, 360],
+  [720, 395],
+  [320, 256],
+]) {
+  test(`choosing a finding shows its place in a ${width} by ${height} window`, async ({
+    page,
+    openCase,
+    saveResults,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await saveResults(await openCase(), READY);
+    await expect(documentPage(page, "Hospital bill")).toBeAttached();
+    for (const [title, number] of [
+      [DUPLICATE, 1],
+      [MISMATCH, 4],
+    ] as const) {
+      await page.getByRole("button", { name: title, exact: true }).click();
+      const mark = documentPage(page, "Hospital bill")
+        .getByRole("button", { name: new RegExp(`^Note ${number}`) })
+        .first();
+      await expect(mark).toBeInViewport({ ratio: 0.9 });
+    }
+  });
+}
+
+test("long text without spaces does not widen the page", async ({ page, openCase, saveResults }) => {
+  const long = "x".repeat(100);
+  await page.setViewportSize(PHONE);
+  await saveResults(await openCase(), {
+    ...READY,
+    audit: {
+      checks: [{ check: "high_price", status: "not_run", reason: long }],
+      findings: [{ ...findings[0], title: long, explanation: long }],
+    },
+  });
+  await expect(page.getByRole("heading", { name: long })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+});
+
 test("the result has no accessibility problems on a desktop or a phone", async ({
   page,
   openCase,

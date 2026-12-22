@@ -135,11 +135,8 @@ function Mark({
   // was still loading is shown once it is there.
   useEffect(() => {
     if (!selection || selection.focus === "note" || !button.current || !desk.current) return;
-    scrollToMiddle(desk.current, button.current);
-    if (selection.focus === "evidence") {
-      desk.current.scrollIntoView({ block: "nearest", behavior: "instant" });
-      button.current.focus({ preventScroll: true });
-    }
+    showInMiddle(desk.current, button.current);
+    if (selection.focus === "evidence") button.current.focus({ preventScroll: true });
   }, [selection, desk]);
 
   return (
@@ -163,18 +160,26 @@ function Mark({
   );
 }
 
-function scrollToMiddle(desk: HTMLElement, mark: HTMLElement) {
+/** Scrolls the documents to the mark, and the window too if that is not enough. */
+function showInMiddle(desk: HTMLElement, mark: HTMLElement) {
   const view = desk.getBoundingClientRect();
   const box = mark.getBoundingClientRect();
   const isWider = box.width + NUMBER_SPACE_PX > view.width;
+  const scrollTop = desk.scrollTop + box.top + box.height / 2 - (view.top + view.height / 2);
+  const farthest = desk.scrollHeight - desk.clientHeight;
+  const top = Math.min(Math.max(scrollTop, 0), farthest) - desk.scrollTop;
   desk.scrollBy({
-    top: box.top + box.height / 2 - (view.top + view.height / 2),
+    top,
     // A line wider than the view is shown from its start, with its number.
     left: isWider
       ? box.left - NUMBER_SPACE_PX - view.left
       : box.left + box.width / 2 - (view.left + view.width / 2),
     behavior: scrollBehavior(),
   });
+  // In a short window the documents do not stay in view.
+  if (box.top - top < 0 || box.bottom - top > innerHeight) {
+    desk.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+  }
 }
 
 /** Draws the page and draws it again when its size changes. Returns a stop function. */

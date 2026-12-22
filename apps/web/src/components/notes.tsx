@@ -42,7 +42,7 @@ export function FindingNote({
                   <span className="block text-sm text-muted">{details}</span>
                 </span>
                 {amountCents !== undefined && (
-                  <span className="tabular-nums">{money(amountCents)}</span>
+                  <span className="shrink-0 tabular-nums">{money(amountCents)}</span>
                 )}
               </button>
             </li>
@@ -53,9 +53,12 @@ export function FindingNote({
   );
 }
 
-export function UnclearNote({ field, ...note }: { field: UnclearField } & NoteProps) {
+export function UnclearNote({
+  field,
+  ...note
+}: { itemId: string; field: UnclearField } & NoteProps) {
   return (
-    <Note itemId={field.path} title={describeField(field.path)} kind="Unclear value" {...note}>
+    <Note title={describeField(field.path)} kind="Unclear value" {...note}>
       <p className="mt-2">{field.reason}</p>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4">
         <dt className="text-muted">What we read</dt>

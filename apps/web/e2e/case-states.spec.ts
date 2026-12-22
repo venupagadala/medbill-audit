@@ -1,7 +1,16 @@
 import type { Page } from "@playwright/test";
 import { WEB_URL } from "../playwright.config";
 import { bill, eob } from "./sample-results";
-import { documentPage, expect, expectAccessible, PHONE, READY, test } from "./support";
+import {
+  documentPage,
+  expect,
+  expectAccessible,
+  expectFocusOnContent,
+  expectWakingNotice,
+  PHONE,
+  READY,
+  test,
+} from "./support";
 
 const API_CASE = /\/v1\/cases\/[0-9a-f-]+(\/events.*)?$/;
 
@@ -43,8 +52,7 @@ test("progress shows the current step and what has happened", async ({ page, ope
   const current = page.locator('[aria-current="step"]');
   await expect(current).toHaveText("NowWait for the reading service");
   await expect(page.getByText("may be waking up")).toBeHidden();
-  await page.clock.runFor(6_000);
-  await expect(page.getByText("may be waking up")).toBeVisible();
+  await expectWakingNotice(page);
 
   await database.query("UPDATE app.cases SET status = 'extracting' WHERE id = $1", [caseId]);
   await database.query(
@@ -116,7 +124,7 @@ test("requests never pile up behind a slow answer", async ({ page, openCase }) =
   await expect(page.getByRole("heading", { name: "Opening your bill" })).toBeVisible();
   await expect.poll(() => polls.count).toBe(1);
   await page.clock.runFor(60_000);
-  await expect(page.getByText("may be waking up")).toBeVisible();
+  await expectWakingNotice(page);
   expect(polls.count).toBe(1);
   release();
   await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
@@ -144,7 +152,9 @@ test("when the API goes down the page keeps trying, then says so and can recover
 
   await page.unroute(API_CASE);
   await page.getByRole("button", { name: "Try again" }).click();
+  await expectFocusOnContent(page);
   await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  await expectFocusOnContent(page);
 });
 
 test("a failed case gives the reason and a way on", async ({ page, openCase, saveResults }) => {
@@ -204,6 +214,38 @@ test("a case that needs review shows which values are unclear and where", async 
   await expectAccessible(page);
   await page.setViewportSize(PHONE);
   await expectAccessible(page);
+});
+
+test("rows that were left out are named, and each can be chosen by itself", async ({
+  page,
+  openCase,
+  saveResults,
+}) => {
+  await saveResults(await openCase(), {
+    status: "needs_review",
+    bill,
+    eob,
+    unclearFields: [
+      { path: "/bill/lines/-", reason: "A row had no price.", evidence: bill.lines[1].evidence },
+      { path: "/bill/lines/-", reason: "A row was cut off.", evidence: bill.lines[2].evidence },
+      { path: "/eob/lines/-", reason: "A row was too faint." },
+    ],
+  });
+  const onBill = page.getByRole("button", {
+    name: "Hospital bill: some printed lines were left out",
+    exact: true,
+  });
+  await expect(onBill).toHaveCount(2);
+  await expect(
+    page.getByRole("heading", { name: "Insurance statement: some printed lines were left out" }),
+  ).toBeVisible();
+
+  await onBill.nth(1).click();
+  await expect(onBill.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(onBill.nth(0)).not.toHaveAttribute("aria-current");
+  const marks = documentPage(page, "Hospital bill").getByRole("button", { name: /^Note/ });
+  await expect(marks.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(marks.nth(0)).not.toHaveAttribute("aria-current");
 });
 
 test("an expired session says so and leads back to the samples", async ({ page, openCase, database }) => {

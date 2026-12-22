@@ -19,6 +19,7 @@ export function Documents({
   items: MarkedItem[];
   selection: Selection | undefined;
   onSelect: (selection: Selection) => void;
+  onSessionExpired: () => void;
 }) {
   const [zoom, setZoom] = useState(0);
   const desk = useRef<HTMLDivElement>(null);

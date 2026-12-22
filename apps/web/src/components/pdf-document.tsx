@@ -1,7 +1,7 @@
 "use client";
 
 import type { PDFDocumentLoadingTask, PDFPageProxy, TextLayer } from "pdfjs-dist";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { apiClient, REQUEST_TIMEOUT_MS, type DocumentFile } from "@/lib/api/client";
 import { readToken } from "@/lib/session";
 import { DOCUMENT_NAMES } from "@/lib/words";
@@ -12,6 +12,7 @@ export function PdfDocument({
   apiUrl,
   caseId,
   file: { kind, pageCount },
+  onSessionExpired,
   ...pageProps
 }: {
   apiUrl: string;
@@ -21,10 +22,14 @@ export function PdfDocument({
   items: MarkedItem[];
   selection: Selection | undefined;
   onSelect: (selection: Selection) => void;
+  onSessionExpired: () => void;
 }) {
+  const area = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState<{ pages: PDFPageProxy[]; TextLayer: typeof TextLayer }>();
   const [hasFailed, setHasFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  const reportExpired = useEffectEvent(onSessionExpired);
 
   useEffect(() => {
     const stop = new AbortController();
@@ -32,7 +37,7 @@ export function PdfDocument({
 
     async function load() {
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-      const [{ data }, pdfjs] = await Promise.all([
+      const [{ data, response }, pdfjs] = await Promise.all([
         apiClient(apiUrl, readToken()).GET("/v1/cases/{caseId}/documents/{kind}", {
           params: { path: { caseId, kind } },
           parseAs: "arrayBuffer",
@@ -41,6 +46,7 @@ export function PdfDocument({
         loadLibrary(),
       ]);
       if (stop.signal.aborted) return;
+      if (response.status === 401) return reportExpired();
       if (!data) throw new Error("The API did not return the document");
       task = pdfjs.getDocument({ data });
       const pdf = await task.promise;
@@ -61,24 +67,30 @@ export function PdfDocument({
   }, [apiUrl, caseId, kind, attempt]);
 
   function tryAgain() {
+    area.current?.focus({ preventScroll: true });
     setHasFailed(false);
     setAttempt(attempt + 1);
   }
 
   const name = DOCUMENT_NAMES[kind];
-  if (hasFailed) {
-    return (
-      <div data-document={kind} role="alert" className="paper space-y-4 p-6">
-        <p>The {name.toLowerCase()} could not be loaded.</p>
-        <button type="button" className="tool underline" onClick={tryAgain}>
-          Try again
-        </button>
-      </div>
-    );
-  }
   return (
-    <div data-document={kind} className="space-y-4">
-      {loaded
+    <div
+      ref={area}
+      tabIndex={-1}
+      role="group"
+      aria-label={name}
+      data-document={kind}
+      className="space-y-4"
+    >
+      {hasFailed && (
+        <div role="alert" className="paper space-y-4 p-6">
+          <p>The {name.toLowerCase()} could not be loaded.</p>
+          <button type="button" className="tool underline" onClick={tryAgain}>
+            Try again
+          </button>
+        </div>
+      )}
+      {!hasFailed && (loaded
         ? loaded.pages.map((page) => (
             <PdfPage
               key={page.pageNumber}
@@ -93,7 +105,7 @@ export function PdfDocument({
             <div key={index} className="paper aspect-[17/22] p-6">
               Loading the {name.toLowerCase()}…
             </div>
-          ))}
+          )))}
     </div>
   );
 }
