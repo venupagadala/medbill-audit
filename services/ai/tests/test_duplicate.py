@@ -104,9 +104,45 @@ def test_an_unreadable_credit_leaves_a_duplicate_unsure(field: str) -> None:
     run, findings = check_duplicates([line(1), line(2), credit], unclear)
     assert run.status == "partial"
     assert [f.confidence for f in findings] == ["low"]
-    assert "credit that could not be read" in findings[0].explanation
+    assert "credit that could not be matched" in findings[0].explanation
 
 
 def test_an_unreadable_credit_for_another_code_changes_nothing() -> None:
     credit = line(3, code="DEMO-302", chargeCents=-14000, units=None)
     assert found(line(1), line(2), credit) == [(["bill-1", "bill-2"], "high", 14000)]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"code": None}, {"chargeCents": -13000}, {"units": 2}],
+    ids=["no code", "partial", "other units"],
+)
+def test_a_credit_that_reverses_nothing_leaves_a_duplicate_unsure(
+    change: dict[str, object],
+) -> None:
+    credit = line(3, **{"chargeCents": -14000, **change})
+    run, findings = check_duplicates([line(1), line(2), credit])
+    assert [f.confidence for f in findings] == ["low"]
+    assert "credit that could not be matched" in findings[0].explanation
+    assert run.status == "partial" and run.reason
+    assert "Could not match 1 credit on the bill to a charge" in run.reason
+
+
+def test_a_discount_with_its_own_description_keeps_a_duplicate_sure() -> None:
+    discount = line(3, code=None, description="Self-pay discount", chargeCents=-500)
+    run, findings = check_duplicates([line(1), line(2), discount])
+    assert [f.confidence for f in findings] == ["high"]
+    assert run.status == "partial"
+
+
+def test_a_credit_may_belong_to_any_line_of_a_duplicate() -> None:
+    credit = line(3, code=None, description="Chest film", chargeCents=-500)
+    _, findings = check_duplicates([line(1), line(2, description="Chest film"), credit])
+    assert [f.confidence for f in findings] == ["low"]
+
+
+@pytest.mark.parametrize("value", [None, "99000"])
+def test_only_a_charge_total_that_was_read_shows_a_line_may_be_missing(value: str | None) -> None:
+    unclear = [UnclearField(path="/bill/totals/chargesCents", value=value, reason="x")]
+    run, _ = check_duplicates([line(1)], unclear)
+    assert run.status == ("partial" if value else "completed")

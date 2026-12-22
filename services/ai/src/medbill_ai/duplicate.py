@@ -5,7 +5,7 @@ one), set of modifiers, units and amount. Lines without a code are matched on
 description instead. Confidence drops when a time or code is absent. A line with a
 compared value that could not be read matches nothing, because what was not read
 cannot be called equal. A negative line with the same details reverses one charge,
-and a finding is less sure when a credit that could not be read may belong to it.
+and a finding is less sure when a credit that reverses none may belong to it.
 """
 
 from collections import defaultdict
@@ -24,8 +24,10 @@ from medbill_ai.lines import (
     Key,
     Reversals,
     check_run,
+    credit_reasons,
     creditable_cents,
     key,
+    reversals,
     rows_missing,
     unread_values,
 )
@@ -80,33 +82,32 @@ def check_duplicates(
         return check_run(CheckName.duplicate_charge, [reason], ran=False), []
 
     groups: defaultdict[Key, list[BillLine]] = defaultdict(list)
-    reversals: defaultdict[Key, int] = defaultdict(int)
+    reversed_charges: defaultdict[Key, int] = defaultdict(int)
     for match, line in keyed:
         cents = line.chargeCents or 0
         if cents > 0:
             groups[match].append(line)
         elif cents < 0:
-            reversals[replace(match, time=None)] += 1
+            reversed_charges[replace(match, time=None)] += 1
 
-    unread_credits = Reversals(
+    credits = reversals(lines, values)
+    # Also those with a value this check compares and could not read, such as the time.
+    doubtful = Reversals(
         set(),
-        {
-            line.id: line
-            for line in lines
-            if (line.chargeCents or 0) < 0 and (line.id in unread or key(line) is None)
-        },
+        credits.unapplied
+        | {line.id: line for line in lines if line.id in unread and (line.chargeCents or 0) < 0},
     )
     findings = []
     for match, group in groups.items():
         untimed = replace(match, time=None)
         excess = len(group) - 1
-        used = min(reversals[untimed], excess)
-        reversals[untimed] -= used
+        used = min(reversed_charges[untimed], excess)
+        reversed_charges[untimed] -= used
         if excess > used:
             finding = _finding(match, group, excess - used)
-            if creditable_cents(group[0], unread_credits, values):
+            if any(creditable_cents(line, doubtful, values) for line in group):
                 finding.confidence = Confidence.low
-                finding.explanation += " A credit that could not be read may cancel one of them."
+                finding.explanation += " A credit that could not be matched may cancel one of them."
             findings.append(finding)
 
     reasons = []
@@ -114,4 +115,5 @@ def check_duplicates(
         reasons.append("Some lines or values of the bill could not be read")
     if _one_lacks_a_value([match for match, _ in keyed]):
         reasons.append("Some similar lines could not be compared: a time or code is missing")
+    reasons += credit_reasons(credits)
     return check_run(CheckName.duplicate_charge, reasons), findings

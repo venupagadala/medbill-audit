@@ -22,6 +22,7 @@ def total(y: float, label: str, amount: str) -> list[Text]:
     return [(300, y, label), (450, y, amount)]
 
 
+# Neither document names a provider, so no match with the statement is sure.
 def bill(without: str = "", due: bool = True) -> bytes:
     keep = [index for index, name in enumerate(HEADING) if name != without]
     page: list[Text] = []
@@ -60,7 +61,7 @@ def test_the_whole_documents_are_compared() -> None:
     assert statuses == dict.fromkeys(CHECKS, "completed")
     assert found == {
         "duplicate_charge": "medium",
-        "eob_mismatch": "high",
+        "eob_mismatch": "medium",
         "high_price": "low",
         "code_conflict": "medium",
     }
@@ -80,12 +81,12 @@ def test_the_whole_documents_are_compared() -> None:
         (
             CODE,
             ("completed", "completed", "not_run", "not_run"),
-            {"duplicate_charge": "low", "eob_mismatch": "high"},
+            {"duplicate_charge": "low", "eob_mismatch": "medium"},
         ),
         (
             "Qty",
             ("not_run", "completed", "not_run", "completed"),
-            {"eob_mismatch": "high", "code_conflict": "medium"},
+            {"eob_mismatch": "medium", "code_conflict": "medium"},
         ),
     ],
 )
