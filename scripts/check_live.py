@@ -8,6 +8,8 @@ PROBE_LIMIT=1 it also measures the limit on sessions. Only the
 standard library is used, so that nothing has to be installed to run it.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -132,11 +134,11 @@ def check_main_path(api: Any, deadline: float, pause: float) -> None:
     require(created.status == 201, f"Creating a case got {created.status}")
     path = f"/v1/cases/{created.json()['id']}"
     try:
-        while (case := api("GET", path).json())["status"] != "ready":
-            require(case["status"] != "failed", "The case failed")
-            require(time.monotonic() < deadline, f"The case stayed {case['status']}")
+        while (status := (detail := api("GET", path).json())["case"]["status"]) != "ready":
+            require(status != "failed", "The case failed")
+            require(time.monotonic() < deadline, f"The case stayed {status}")
             time.sleep(pause)
-        require(case["audit"]["findings"], "The sample has no findings")
+        require(detail["audit"]["findings"], "The sample has no findings")
         bill = api("GET", f"{path}/documents/bill")
         require(bill.body.startswith(b"%PDF"), "The bill could not be read")
     finally:

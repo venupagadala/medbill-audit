@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, {"cases": [{"id": case} for case in self.server.cases]})
         if self.path == CASE:
             findings: list[object] = [] if "no findings" in self.server.faults else [{}]
-            return self.answer(200, {"status": "ready", "audit": {"findings": findings}})
+            return self.answer(200, {"case": {"status": "ready"}, "audit": {"findings": findings}})
         if self.path == f"{CASE}/documents/bill":
             return self.answer(200, b"%PDF-1.7")
         return self.answer(404)
