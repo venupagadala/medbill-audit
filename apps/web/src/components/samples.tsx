@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import type { Sample } from "@/lib/api/client";
@@ -90,6 +91,22 @@ export function Samples({ apiUrl, samples }: { apiUrl: string; samples: Sample[]
         </ul>
       )}
     </>
+  );
+}
+
+/**
+ * Leads back to the sample. A plain "#" link would add a history entry that the
+ * router ignores on Back, and the router's link does not move the focus.
+ */
+export function SampleLink({ className }: { className: string }) {
+  return (
+    <Link
+      href={`#${SAMPLE_AREA_ID}`}
+      className={className}
+      onNavigate={() => focusContent(SAMPLE_AREA_ID)}
+    >
+      Go to the sample bill
+    </Link>
   );
 }
 

@@ -515,76 +515,32 @@
       display: none;
     }
 
-    .example:has(#kind-1:checked) {
-      .kind-note[data-kind="1"] {
-        display: grid;
-      }
-
-      tr[data-kind="1"] td:not(.gutter),
-      .total[data-kind="1"] {
-        border-bottom-color: #18211f;
-        background: var(--mark-chosen);
-        box-shadow: inset 0 1px #18211f;
-      }
-
-      .example-paper [data-kind="1"] .badge {
-        background: #18211f;
-        color: #ffffff;
-      }
+    .example:has(#kind-1:checked) .kind-note[data-kind="1"],
+    .example:has(#kind-2:checked) .kind-note[data-kind="2"],
+    .example:has(#kind-3:checked) .kind-note[data-kind="3"],
+    .example:has(#kind-4:checked) .kind-note[data-kind="4"] {
+      display: grid;
     }
 
-    .example:has(#kind-2:checked) {
-      .kind-note[data-kind="2"] {
-        display: grid;
-      }
-
-      tr[data-kind="2"] td:not(.gutter),
-      .total[data-kind="2"] {
-        border-bottom-color: #18211f;
-        background: var(--mark-chosen);
-        box-shadow: inset 0 1px #18211f;
-      }
-
-      .example-paper [data-kind="2"] .badge {
-        background: #18211f;
-        color: #ffffff;
-      }
+    .example:has(#kind-1:checked) tr[data-kind="1"] td:not(.gutter),
+    .example:has(#kind-1:checked) .total[data-kind="1"],
+    .example:has(#kind-2:checked) tr[data-kind="2"] td:not(.gutter),
+    .example:has(#kind-2:checked) .total[data-kind="2"],
+    .example:has(#kind-3:checked) tr[data-kind="3"] td:not(.gutter),
+    .example:has(#kind-3:checked) .total[data-kind="3"],
+    .example:has(#kind-4:checked) tr[data-kind="4"] td:not(.gutter),
+    .example:has(#kind-4:checked) .total[data-kind="4"] {
+      border-bottom-color: #18211f;
+      background: var(--mark-chosen);
+      box-shadow: inset 0 1px #18211f;
     }
 
-    .example:has(#kind-3:checked) {
-      .kind-note[data-kind="3"] {
-        display: grid;
-      }
-
-      tr[data-kind="3"] td:not(.gutter),
-      .total[data-kind="3"] {
-        border-bottom-color: #18211f;
-        background: var(--mark-chosen);
-        box-shadow: inset 0 1px #18211f;
-      }
-
-      .example-paper [data-kind="3"] .badge {
-        background: #18211f;
-        color: #ffffff;
-      }
-    }
-
-    .example:has(#kind-4:checked) {
-      .kind-note[data-kind="4"] {
-        display: grid;
-      }
-
-      tr[data-kind="4"] td:not(.gutter),
-      .total[data-kind="4"] {
-        border-bottom-color: #18211f;
-        background: var(--mark-chosen);
-        box-shadow: inset 0 1px #18211f;
-      }
-
-      .example-paper [data-kind="4"] .badge {
-        background: #18211f;
-        color: #ffffff;
-      }
+    .example:has(#kind-1:checked) .example-paper [data-kind="1"] .badge,
+    .example:has(#kind-2:checked) .example-paper [data-kind="2"] .badge,
+    .example:has(#kind-3:checked) .example-paper [data-kind="3"] .badge,
+    .example:has(#kind-4:checked) .example-paper [data-kind="4"] .badge {
+      background: #18211f;
+      color: #ffffff;
     }
   }
 
@@ -737,11 +693,22 @@
 }
 
 /*
+ * The keyboard scrolls to the hidden radio button, so it is as tall as its
+ * kind: a kind half out of the window is then brought into view.
+ */
+.kind input:focus-visible {
+  top: 0;
+  height: 100%;
+  margin-block: 0;
+}
+
+/*
  * Pressing a marked line or a kind focuses its radio button, and the browser
  * then scrolls to it. Fixed to the window, it has nowhere to be scrolled to.
+ * Not so for the keyboard, which must bring its focus into view.
  * Outside the layers, so that it wins over the class that hides it.
  */
-.example:has(.example-paper:hover, .kind:hover) .kind input {
+.example:has(.example-paper:hover, .kind:hover) .kind input:not(:focus-visible) {
   position: fixed;
   top: 0;
   left: 0;

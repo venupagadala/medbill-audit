@@ -9,11 +9,12 @@ import {
   WEB_URL,
   WEB_WITH_WAKING_API_URL,
 } from "../playwright.config";
-import { bill } from "./sample-results";
+import { bill, eob, findings } from "./sample-results";
 import {
   expect,
   expectAccessible,
   expectFocusKept,
+  expectFocusOnContent,
   expectWakingNotice,
   PHONE,
   test,
@@ -24,11 +25,17 @@ const HEADLINE = "See what to question on a hospital bill";
 const TITLE = "medbill-audit: see what to question on a hospital bill";
 const DESKTOP = { width: 1440, height: 900 };
 
+/** The amount of the sample's answer key, as a note states it. */
+function inQuestion(check: (typeof findings)[number]["check"]) {
+  const amount = findings.find((finding) => finding.check === check)!.amountCents;
+  return amount === undefined ? "Amount not known" : money(amount);
+}
+
 const KINDS = [
-  { name: "Duplicate charge", note: "The chest image is listed twice", amount: "$140.00", sure: "High.", lines: 2 },
-  { name: "Insurance mismatch", note: "The bill asks for more than the insurance says is owed", amount: "$240.00", sure: "High.", lines: 1 },
-  { name: "High price", note: "The first hour of IV fluid has a high price", amount: "Amount not known", sure: "Low.", lines: 1 },
-  { name: "Code conflict", note: "The electrolyte test may already be included", amount: "$14.00", sure: "Medium.", lines: 2 },
+  { name: "Duplicate charge", note: "The chest image is listed twice", amount: inQuestion("duplicate_charge"), sure: "High.", lines: 2 },
+  { name: "Insurance mismatch", note: "The bill asks for more than the insurance says is owed", amount: inQuestion("eob_mismatch"), sure: "High.", lines: 1 },
+  { name: "High price", note: "The first hour of IV fluid has a high price", amount: inQuestion("high_price"), sure: "Low.", lines: 1 },
+  { name: "Code conflict", note: "The electrolyte test may already be included", amount: inQuestion("code_conflict"), sure: "Medium.", lines: 2 },
 ];
 
 const kind = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
@@ -45,8 +52,10 @@ async function startWebWithApi(answer: RequestListener) {
   await new Promise<void>((resolve) => api.listen(0, resolve));
   const web = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start", "--port", "0"], {
     env: { ...process.env, API_URL: `http://localhost:${(api.address() as AddressInfo).port}` },
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  let errors = "";
+  web.stderr.on("data", (chunk) => (errors += chunk));
   const stop = () => {
     web.kill();
     api.closeAllConnections();
@@ -61,7 +70,7 @@ async function startWebWithApi(answer: RequestListener) {
     });
     web.on("exit", () => reject(new Error(`The web server stopped: ${output}`)));
   });
-  return { url, stop };
+  return { url, stop, errors: () => errors };
 }
 
 /** The marked lines of the example that are highlighted as chosen, by their text. */
@@ -201,6 +210,10 @@ test("the example repeats sample er-001", async ({ page }) => {
   await expect(paper.locator(".total dd")).toHaveText(
     [chargesCents, adjustmentsCents, insurancePaidCents, patientDueCents].map((cents) => money(cents!)),
   );
+  await expect(page.locator(".kind-note dd:first-of-type")).toHaveText(KINDS.map(({ amount }) => amount));
+  await expect(page.locator(".kind-note").nth(1)).toContainText(
+    `pay ${money(patientDueCents!)}. The insurance statement says ${money(eob.patientOwesCents!)}.`,
+  );
 });
 
 test("the page says what happens next and what the app cannot do", async ({ page }) => {
@@ -247,6 +260,40 @@ test("each kind can be chosen and the sample opened with the keyboard alone", as
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Enter");
   await page.waitForURL(/\/cases\//);
+});
+
+// At both sizes some kinds are below the window when the bill is in it.
+for (const size of [
+  { width: 768, height: 1024 },
+  { width: 1024, height: 500 },
+]) {
+  test(`a kind chosen with the keyboard is in view at ${size.width} px, with the mouse on the bill`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto(WEB_URL);
+    await openButton(page).focus();
+    await page.locator(".example-paper").hover({ position: { x: 100, y: 20 } });
+    await page.keyboard.press("Tab");
+    for (const [index, { name }] of KINDS.entries()) {
+      if (index > 0) await page.keyboard.press("ArrowDown");
+      await expect(kind(page, name)).toBeFocused();
+      await expect(page.locator("label.kind", { hasText: name })).toBeInViewport({ ratio: 1 });
+    }
+  });
+}
+
+test("Back returns from the sample to the home page after the link to it was used", async ({
+  page,
+  // Deletes the case that the button opens.
+  openCase,
+}) => {
+  void openCase;
+  await page.goto(WEB_URL);
+  await expect(openButton(page)).toBeVisible();
+  await page.getByRole("link", { name: "Go to the sample bill" }).click();
+  await openButton(page).click();
+  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeVisible();
 });
 
 test("the home page passes the accessibility rules with each kind chosen", async ({ page }) => {
@@ -347,11 +394,13 @@ test("only one sample can be opened at a time", async ({ page }) => {
 
 test("a visitor is told when the sample cannot be loaded, and can try again", async ({ page }) => {
   let isUp = false;
+  let failure: "drop" | "500" = "drop";
   let answerNow = () => {};
   const held = new Promise<void>((resolve) => (answerNow = resolve));
   const web = await startWebWithApi((request, response) => {
-    // Down: the connection drops without an answer.
-    if (!isUp) return void request.socket.destroy();
+    // Down: the connection drops without an answer, or the answer is an error.
+    if (!isUp && failure === "drop") return void request.socket.destroy();
+    if (!isUp) return void response.writeHead(500).end();
     // Up, and slow about its first answer.
     void held.then(() => {
       response.setHeader("Content-Type", "application/json");
@@ -370,12 +419,16 @@ test("a visitor is told when the sample cannot be loaded, and can try again", as
     await expect(page.getByRole("heading", { level: 3 })).toHaveText(["The first hour of IV fluid has a high price"]);
     await expectAccessible(page);
 
+    await expect.poll(web.errors).toContain("The sample list could not be loaded: TypeError");
+
     // Still down.
+    failure = "500";
     const answer = page.waitForResponse((response) => response.url().startsWith(web.url));
     await tryAgain.click();
     await (await answer).finished();
     await expect(message).toBeVisible();
     await expect(page).toHaveTitle(TITLE);
+    await expect.poll(web.errors).toContain("The sample list could not be loaded: status 500");
 
     isUp = true;
     await tryAgain.click();
@@ -387,6 +440,41 @@ test("a visitor is told when the sample cannot be loaded, and can try again", as
     await expect(openButton(page)).toHaveAccessibleName("Check this sample bill: Late sample");
     await expect(page.getByRole("status").filter({ hasText: "Late sample" })).toHaveCount(1);
     await expect(message).toBeHidden();
+  } finally {
+    web.stop();
+  }
+});
+
+test("a page that cannot be shown says so, and can be tried again", async ({ page }) => {
+  // A list that is not a list: the API answers, and the page cannot show it.
+  const web = await startWebWithApi((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ samples: {} }));
+  });
+  try {
+    await page.goto(web.url);
+    const message = page.getByText("The service may still be starting");
+    await expect(message).toBeVisible();
+    // Every state of the page has a title, also while it is trying again.
+    await page.evaluate(() => {
+      const titles = new Set<string>();
+      new MutationObserver(() => titles.add(document.title)).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      Object.assign(window, { titles });
+    });
+    const answer = page.waitForResponse((response) => response.url().startsWith(web.url));
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expectFocusOnContent(page);
+    await (await answer).finished();
+    await expect(page).toHaveTitle("The service did not answer | medbill-audit");
+    await expect(message).toBeVisible();
+    const titles = await page.evaluate(() => [...(window as unknown as { titles: Set<string> }).titles]);
+    expect(titles).not.toContain("");
+    await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
+    await expectAccessible(page);
   } finally {
     web.stop();
   }

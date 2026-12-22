@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { ExampleBill } from "@/components/example-bill";
-import { Samples } from "@/components/samples";
+import { SampleLink, Samples } from "@/components/samples";
 import { WakingNotice } from "@/components/waking-notice";
 import { apiUrl, listSamples } from "@/lib/api/client";
 import { SAMPLE_AREA_ID } from "@/lib/focus";
@@ -73,12 +73,7 @@ export default function Home() {
             What happens when you open the sample
           </h2>
           <Facts facts={STEPS} itemClass="sm:grid" textClass="sm:mt-0" />
-          <a
-            href={`#${SAMPLE_AREA_ID}`}
-            className="mt-4 inline-flex min-h-11 items-center font-semibold text-action"
-          >
-            Go to the sample bill
-          </a>
+          <SampleLink className="mt-4 inline-flex min-h-11 items-center font-semibold text-action" />
         </section>
         <section aria-labelledby="limits">
           <h2 id="limits" className="section-title">
@@ -114,6 +109,11 @@ function Facts({
 
 async function SampleList() {
   // A list that did not arrive is shown in place, so the rest of the page stays.
-  const samples = await listSamples().catch(() => undefined);
+  const samples = await listSamples().catch((error: Error) => {
+    // The type or the status only: nothing about a visitor or an address.
+    const reason = typeof error.cause === "number" ? `status ${error.cause}` : error.name;
+    console.error(`The sample list could not be loaded: ${reason}`);
+    return undefined;
+  });
   return <Samples apiUrl={apiUrl()} samples={samples} />;
 }
