@@ -21,7 +21,7 @@ func New(t *testing.T) string {
 	t.Helper()
 	server := os.Getenv("DATABASE_URL")
 	if server == "" {
-		t.Skip("DATABASE_URL is not set; run make verify")
+		t.Fatal("DATABASE_URL is not set; run make verify")
 	}
 	ctx := context.Background()
 	admin := open(t, server)
