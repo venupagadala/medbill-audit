@@ -2,10 +2,10 @@
 name = "medbill-ai"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["fastapi>=0.115", "medbill-contracts", "uvicorn>=0.34"]
+dependencies = ["fastapi>=0.115", "medbill-contracts", "pdfplumber>=0.11", "pypdfium2>=4", "uvicorn>=0.34"]
 
 [dependency-groups]
-dev = ["httpx>=0.28"]
+dev = ["httpx>=0.28", "reportlab>=4"]
 
 [tool.uv.sources]
 medbill-contracts = { workspace = true }

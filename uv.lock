@@ -788,23 +788,31 @@ source = { editable = "services/ai" }
 dependencies = [
     { name = "fastapi" },
     { name = "medbill-contracts" },
+    { name = "pdfplumber" },
+    { name = "pypdfium2" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "httpx" },
+    { name = "reportlab" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "medbill-contracts", editable = "contracts/python" },
+    { name = "pdfplumber", specifier = ">=0.11" },
+    { name = "pypdfium2", specifier = ">=4" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "httpx", specifier = ">=0.28" }]
+dev = [
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "reportlab", specifier = ">=4" },
+]
 
 [[package]]
 name = "medbill-contracts"
