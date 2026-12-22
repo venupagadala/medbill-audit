@@ -80,11 +80,15 @@ def test_a_line_missing_a_compared_value_is_not_judged(field: str) -> None:
     assert run.status == "partial" and run.reason
 
 
-def test_an_unread_value_rules_out_high_confidence() -> None:
-    unclear = [UnclearField(path="/bill/lines/1/modifiers", reason="unreadable")]
-    run, findings = check_duplicates([line(1), line(2)], unclear)
-    assert [f.confidence for f in findings] == ["medium"]
-    assert run.status == "partial"
+@pytest.mark.parametrize("field", ["serviceTime", "modifiers", "code"])
+def test_lines_with_an_unread_value_are_never_equal(field: str) -> None:
+    unclear = [
+        UnclearField(path=f"/bill/lines/{index}/{field}", reason="unreadable") for index in (0, 1)
+    ]
+    blank: dict[str, object] = {field: None}
+    run, findings = check_duplicates([line(1, **blank), line(2, **blank)], unclear)
+    assert findings == []
+    assert run.status != "completed"
 
 
 def test_three_copies_put_two_charges_in_question() -> None:
@@ -101,7 +105,8 @@ def test_a_reversal_cancels_one_copy() -> None:
 
 
 def test_omitted_rows_make_the_check_partial_and_no_lines_not_run() -> None:
-    partial, _ = check_duplicates([line(1)], rows_omitted=True)
+    omitted = [UnclearField(path="/bill/lines/-", reason="omitted")]
+    partial, _ = check_duplicates([line(1)], omitted)
     assert partial.status == "partial" and partial.reason
     skipped, _ = check_duplicates([])
     assert skipped.status == "not_run" and skipped.reason

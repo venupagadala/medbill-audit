@@ -2,9 +2,9 @@
 
 Two lines match when they have the same code, service date, time (or neither has
 one), set of modifiers, units and amount. Lines without a code are matched on
-description instead. Confidence drops when a time or code is absent, or when a
-compared value could not be read. A negative line with the same details reverses
-one charge.
+description instead. Confidence drops when a time or code is absent. A line with a
+compared value that could not be read matches nothing, because what was not read
+cannot be called equal. A negative line with the same details reverses one charge.
 """
 
 import re
@@ -61,18 +61,14 @@ def _key(line: BillLine) -> _Key | None:
     )
 
 
-def _finding(key: _Key, lines: list[BillLine], excess: int, *, unread: bool) -> Finding:
+def _finding(key: _Key, lines: list[BillLine], excess: int) -> Finding:
     if key.code:
         confidence = Confidence.high if key.time else Confidence.medium
     else:
         confidence = Confidence.medium if key.time else Confidence.low
-    if unread and confidence == Confidence.high:
-        confidence = Confidence.medium
     service = f"code {key.code}" if key.code else "the same description"
     when = f"{key.day} at {key.time}" if key.time else f"{key.day}"
     caveat = "" if key.time else " No service time is shown, so these may be separate services."
-    if unread:
-        caveat += " Some values on these lines could not be read."
     ids = [line.id for line in lines]
     return Finding(
         id=f"{CheckName.duplicate_charge}:{'+'.join(ids)}",
@@ -100,18 +96,17 @@ def _one_lacks_a_value(keys: list[_Key]) -> bool:
 
 
 def check_duplicates(
-    lines: list[BillLine],
-    unclear: list[UnclearField] | None = None,
-    *,
-    rows_omitted: bool = False,
+    lines: list[BillLine], unclear: list[UnclearField] | None = None
 ) -> tuple[CheckRun, list[Finding]]:
-    """`unclear` and `rows_omitted` are what extraction could not read."""
-    unread_ids = {
+    """`unclear` is what extraction could not read."""
+    paths = [field.path for field in unclear or []]
+    unread = {
         lines[int(match[1])].id
-        for field in unclear or []
-        if (match := _UNCLEAR_LINE.fullmatch(field.path)) and int(match[1]) < len(lines)
+        for path in paths
+        if (match := _UNCLEAR_LINE.fullmatch(path)) and int(match[1]) < len(lines)
     }
-    keyed = [(key, line) for line in lines if (key := _key(line))]
+    omitted = any(path.startswith("/bill/lines/-") for path in paths)
+    keyed = [(key, line) for line in lines if line.id not in unread and (key := _key(line))]
     if not keyed:
         run = CheckRun(
             check=CheckName.duplicate_charge,
@@ -136,11 +131,10 @@ def check_duplicates(
         used = min(reversals[untimed], excess)
         reversals[untimed] -= used
         if excess > used:
-            unread = any(line.id in unread_ids for line in group)
-            findings.append(_finding(key, group, excess - used, unread=unread))
+            findings.append(_finding(key, group, excess - used))
 
     reasons = []
-    if rows_omitted or unread_ids or len(keyed) < len(lines):
+    if omitted or len(keyed) < len(lines):
         reasons.append("Some lines or values of the bill could not be read")
     if _one_lacks_a_value([key for key, _ in keyed]):
         reasons.append("Some similar lines could not be compared: a time or code is missing")
