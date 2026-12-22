@@ -6,7 +6,7 @@ import { listSamples, REQUEST_TIMEOUT_MS, type Sample } from "@/lib/api/client";
 import { focusContent, SAMPLE_AREA_ID } from "@/lib/focus";
 import { openSample, type OpenResult } from "@/lib/open-sample";
 import { forgetToken } from "@/lib/session";
-import { LOADING_SAMPLE, WAKING } from "@/lib/words";
+import { WAKING } from "@/lib/words";
 
 /** The three places from which the sample can be opened. */
 type Place = "sample" | "header" | "end";
@@ -14,6 +14,7 @@ type List = { samples: Sample[] } | { failure: keyof typeof LIST_FAILURES } | "l
 type Problem = Extract<OpenResult, { problem: string }>["problem"] | "offline";
 
 const WAKING_AFTER_MS = 5_000;
+const LOADING_SAMPLE = "Loading the sample bill…";
 const OPEN_LABEL = "Check the sample bill";
 const FREE = "Free, with no account. You can open a fictional sample here, not your own bill.";
 const OFFLINE = "You seem to be offline. Connect to the internet, then try again.";
@@ -33,21 +34,15 @@ const PROBLEMS: Record<Problem, string> = {
     "The bill could not be opened because the service did not answer. It may still be waking up. Wait a minute, then try again.",
 };
 
-/**
- * The sample as the API lists it. Before the list arrives, an unseen copy keeps
- * room for its text, so that nothing moves; a browser test compares the two.
- */
-const EXPECTED_SAMPLE = {
-  title: "Emergency visit with chest image",
-  description: "An itemized emergency bill with a matching insurance statement.",
-};
-
 async function fetchList(apiUrl: string): Promise<List> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     return { samples: await listSamples(apiUrl, controller.signal) };
-  } catch {
+  } catch (error) {
+    // The type or the status only: nothing about a visitor or an address.
+    const { name, cause } = error as Error;
+    console.error(`The sample list could not be loaded: ${typeof cause === "number" ? `status ${cause}` : name}`);
     return { failure: navigator.onLine ? "unreachable" : "offline" };
   } finally {
     clearTimeout(timer);
@@ -79,6 +74,15 @@ function useSampleState(apiUrl: string) {
     void fetchList(apiUrl).then(setList);
   }, [apiUrl]);
 
+  // Gone once the visitor has left the page, by Back for example.
+  const isOnPage = useRef(false);
+  useEffect(() => {
+    isOnPage.current = true;
+    return () => {
+      isOnPage.current = false;
+    };
+  }, []);
+
   const sample = typeof list === "object" && "samples" in list ? list.samples.at(0) : undefined;
 
   async function open(place: Place) {
@@ -90,6 +94,7 @@ function useSampleState(apiUrl: string) {
     setOpening(place);
     setFailed(undefined);
     const result = await openSample(apiUrl, sample.id);
+    if (!isOnPage.current) return;
     if ("caseId" in result) {
       router.push(`/cases/${result.caseId}`);
       return; // stays busy until the case page replaces this one
@@ -173,12 +178,13 @@ function OpenButton({
 /** What happened to a press, shown at the button that was pressed. */
 function Messages({
   place,
-  button,
+  focusTarget,
   status,
   alert,
 }: {
   place: Place;
-  button: React.RefObject<HTMLButtonElement | null>;
+  /** Takes the focus when the pressed message control goes away. */
+  focusTarget: () => HTMLButtonElement | null;
   /** What is shown when there is no news about a press. */
   status?: React.ReactNode;
   /** A failure that is not about a press. */
@@ -190,13 +196,13 @@ function Messages({
   const message = problem ? PROBLEMS[problem] : alert;
 
   function openInNewSession() {
-    button.current?.focus();
+    focusTarget()?.focus({ preventScroll: true });
     forgetToken();
     void open(place);
   }
 
   function close() {
-    button.current?.focus();
+    focusTarget()?.focus({ preventScroll: true });
     dismiss();
   }
 
@@ -278,11 +284,8 @@ export function SampleArea() {
       </div>
       <div className="slot">
         <Keeper />
-        <div className="keeper" aria-hidden="true">
-          <ReadyText {...EXPECTED_SAMPLE} />
-        </div>
         <div>
-          <Messages place="sample" button={button} status={status} alert={failure && LIST_FAILURES[failure]} />
+          <Messages place="sample" focusTarget={() => button.current} status={status} alert={failure && LIST_FAILURES[failure]} />
         </div>
       </div>
     </div>
@@ -303,7 +306,7 @@ export function EndSample() {
       <div className="slot">
         <Keeper />
         <div>
-          <Messages place="end" button={button} />
+          <Messages place="end" focusTarget={() => button.current} />
         </div>
       </div>
     </div>
@@ -311,11 +314,22 @@ export function EndSample() {
 }
 
 /** The header's button, with its message hanging from it. */
-export function HeaderSample({ onLead }: { onLead: () => void }) {
+export function HeaderSample({
+  onLead,
+  menuButton,
+  isMenuOpen,
+}: {
+  onLead: () => void;
+  menuButton: React.RefObject<HTMLButtonElement | null>;
+  isMenuOpen: boolean;
+}) {
   const { opening, failed, isLate } = useSample();
   const button = useRef<HTMLButtonElement>(null);
   const message = useRef<HTMLDivElement>(null);
   const hasMessage = failed?.place === "header" || (opening === "header" && isLate);
+
+  // Behind a closed menu the button is about to be hidden again, so the menu's button takes over.
+  const focusTarget = () => (!isMenuOpen && menuButton.current?.checkVisibility() ? menuButton : button).current;
 
   // In the phone's menu the message can arrive below the window.
   useEffect(() => {
@@ -328,7 +342,7 @@ export function HeaderSample({ onLead }: { onLead: () => void }) {
     <>
       <OpenButton ref={button} place="header" label="Try the sample" onLead={onLead} />
       <div ref={message} className={hasMessage ? "pop on" : "pop"}>
-        <Messages place="header" button={button} />
+        <Messages place="header" focusTarget={focusTarget} />
       </div>
     </>
   );

@@ -61,7 +61,7 @@ export function HomeHeader() {
               </li>
             ))}
             <li className="try">
-              <HeaderSample onLead={close} />
+              <HeaderSample onLead={close} menuButton={menuButton} isMenuOpen={isOpen} />
             </li>
           </ul>
         </nav>

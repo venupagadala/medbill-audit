@@ -7,8 +7,6 @@ export function money(cents: number): string {
   return dollars.format(cents / 100);
 }
 
-export const LOADING_SAMPLE = "Loading the sample bill…";
-
 export const WAKING =
   "The service sleeps when nobody is using it and may be waking up. That takes about a minute. You do not need to do anything.";
 

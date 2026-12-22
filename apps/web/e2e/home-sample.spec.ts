@@ -53,6 +53,30 @@ async function hold(page: Page, url: string) {
 const billTop = (page: Page) =>
   page.locator(".bill-sheet").evaluate((bill) => bill.getBoundingClientRect().top + scrollY);
 
+for (const fontSize of [16, 32]) {
+  test(`the bill stays put from loading to ready at every width with ${fontSize} px text`, async ({ page }) => {
+    const browser = await page.context().newCDPSession(page);
+    await browser.send("Page.enable");
+    await browser.send("Page.setFontSizes", { fontSizes: { standard: fontSize } });
+    for (const width of [320, 390, 640, 768, 864, 1024, 1440, 1920]) {
+      await page.clock.install();
+      const samples = await hold(page, SAMPLES_URL);
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(WEB_URL);
+      await expect(area(page).getByText("Loading the sample bill…")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => {}));
+      const before = await billTop(page);
+      await page.clock.fastForward(5_000);
+      await expect(area(page).getByText(WAKING)).toBeVisible();
+      expect(await billTop(page), `waking at ${width}`).toBe(before);
+      samples.release();
+      await expect(sampleButton(page)).toBeVisible();
+      expect(await billTop(page), `ready at ${width}`).toBe(before);
+      await page.unroute(SAMPLES_URL);
+    }
+  });
+}
+
 for (const size of [PHONE, DESKTOP]) {
   test(`the sample can be opened from the first screen at ${size.width} px`, async ({ page, openCase }) => {
     await page.setViewportSize(size);
@@ -83,10 +107,6 @@ for (const size of [PHONE, DESKTOP]) {
     samples.release();
     await expect(sampleButton(page)).toBeVisible();
     expect(await billTop(page)).toBe(before);
-    // The unseen copy that kept the room says what arrived.
-    const ready = area(page).locator(".slot").getByRole("status").filter({ hasText: SAMPLE });
-    const text = await ready.textContent();
-    await expect(area(page).locator(".keeper", { hasText: SAMPLE })).toHaveText(text!);
   });
 
   for (const place of PLACES) {
@@ -190,6 +210,8 @@ test("a list that cannot be loaded is explained, and every button leads to it", 
   ];
   let requests = 0;
   await page.route(SAMPLES_URL, (route) => answers[Math.min(requests++, answers.length - 1)](route));
+  const logged: string[] = [];
+  page.on("console", (message) => logged.push(message.text()));
   await page.setViewportSize(PHONE);
   await page.goto(WEB_URL);
   for (const attempt of [1, 2, 3]) {
@@ -198,6 +220,9 @@ test("a list that cannot be loaded is explained, and every button leads to it", 
     if (attempt < 3) await tryAgain(page).click();
   }
   await expectAccessible(page);
+  for (const reason of ["TypeError", "status 500", "status 200"]) {
+    expect(logged).toContain(`The sample list could not be loaded: ${reason}`);
+  }
 
   for (const place of ["header", "end"] as const) {
     await page.locator("#sample-end").scrollIntoViewIfNeeded();
@@ -324,4 +349,75 @@ test("Back returns to the home page after a section link was used", async ({ pag
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1, name: HEADLINE })).toBeVisible();
   await expect(sampleButton(page)).toBeVisible();
+});
+
+const CLOSINGS: [string, (page: Page) => Promise<void>][] = [
+  ["the Menu button", (page) => page.getByRole("button", { name: "Menu" }).click()],
+  ["Escape", (page) => page.keyboard.press("Escape")],
+  ["a section link", (page) => page.getByRole("banner").getByRole("link", { name: "Privacy" }).click()],
+];
+
+/** What must not change when a message arrives: the place on the page, the bill and the focus. */
+const stillness = (page: Page) =>
+  page.evaluate(() => ({
+    scroll: scrollY,
+    bill: document.querySelector(".bill-sheet")!.getBoundingClientRect().top + scrollY,
+    focus: document.activeElement!.outerHTML.slice(0, 120),
+  }));
+
+for (const [name, closeMenu] of CLOSINGS) {
+  for (const news of ["failure", "waking notice"] as const) {
+    test(`the header's ${news} is shown after ${name} closed the phone's menu`, async ({ page }) => {
+      let fail = () => {};
+      const held = new Promise<void>((resolve) => (fail = resolve));
+      await page.route(CASES_URL, async (route) => {
+        await held;
+        await route.abort();
+      });
+      await page.clock.install();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize(PHONE);
+      await page.goto(WEB_URL);
+      await expect(sampleButton(page)).toBeVisible();
+      await press(page, "header");
+      await closeMenu(page);
+      const menu = page.getByRole("button", { name: "Menu" });
+      await expect(menu).toHaveAttribute("aria-expanded", "false");
+      await expect(headerButton(page)).toBeHidden();
+      const before = await stillness(page);
+
+      if (news === "failure") fail();
+      else await page.clock.fastForward(5_000);
+      const message =
+        news === "failure" ? alert(page, NOT_OPENED) : page.getByRole("banner").getByText(WAKING);
+      await expect(message).toBeInViewport({ ratio: 1 });
+      await expect(headerButton(page)).toBeInViewport({ ratio: 1 });
+      expect(await stillness(page)).toEqual(before);
+      await expectAccessible(page);
+
+      if (news === "failure") {
+        await page.getByRole("button", { name: "Close" }).click();
+        await expect(message).toHaveCount(0);
+        await expect(headerButton(page)).toBeHidden();
+        await expect(menu).toBeFocused();
+        expect(await page.evaluate(() => scrollY)).toBe(before.scroll);
+      }
+    });
+  }
+}
+
+test("a bill that opens after the visitor went Back does not take them to it", async ({ page, openCase }) => {
+  const first = await openCase();
+  await page.getByRole("banner").getByRole("link", { name: "medbill-audit" }).click();
+  await expect(sampleButton(page)).toBeVisible();
+  const cases = await hold(page, CASES_URL);
+  await sampleButton(page).click();
+  await expect.poll(cases.count).toBe(1);
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  const created = page.waitForResponse((response) => response.url() === CASES_URL);
+  cases.release();
+  await (await created).finished();
+  await page.waitForLoadState("networkidle");
+  await expect(page).toHaveURL(`${WEB_URL}/cases/${first}`);
 });
