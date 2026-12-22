@@ -118,7 +118,8 @@ test("pressing a marked line chooses its kind without moving the page", async ({
     // The label of the mark covers the line, so this is what a finger would hit.
     await line.click({ position: { x: 150, y: 8 } });
     await expect(kind(page, name)).toBeChecked();
-    expect(await page.evaluate(() => scrollY)).toBe(before);
+    // The browser may still round the scroll above by one pixel.
+    expect(Math.abs((await page.evaluate(() => scrollY)) - before)).toBeLessThanOrEqual(1);
   }
 });
 
