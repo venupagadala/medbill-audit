@@ -7,6 +7,8 @@ export function money(cents: number): string {
   return dollars.format(cents / 100);
 }
 
+export const LOADING_SAMPLE = "Loading the sample bill…";
+
 export const DOCUMENT_NAMES: Record<DocumentKind, string> = {
   bill: "Hospital bill",
   eob: "Insurance statement",

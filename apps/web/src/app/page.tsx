@@ -1,50 +1,119 @@
 import { Suspense } from "react";
-import { MarkedBillExample } from "@/components/marked-bill-example";
+import { ExampleBill } from "@/components/example-bill";
 import { Samples } from "@/components/samples";
 import { WakingNotice } from "@/components/waking-notice";
 import { apiUrl, listSamples } from "@/lib/api/client";
+import { SAMPLE_AREA_ID } from "@/lib/focus";
+import { LOADING_SAMPLE } from "@/lib/words";
+
+const STEPS = [
+  {
+    term: "You see the papers",
+    text: "The bill and its insurance statement open in this browser tab. You do not need an account.",
+  },
+  {
+    term: "The app checks them",
+    text: "It reads the charges and totals, then looks for the four kinds of errors above. The page shows how far it is.",
+  },
+  {
+    term: "You get notes",
+    text: "Each possible error has a number on the bill and a note that explains it. You also see which checks could not run, and why. What you ask the billing office is up to you: the app contacts no one.",
+  },
+];
+
+const LIMITS = [
+  {
+    term: "These are possible errors, not proof",
+    text: "A marked charge can be right, and a bill without marks can still be wrong. This is not medical or legal advice.",
+  },
+  {
+    term: "You cannot upload your own bill",
+    text: "There are only sample bills here. The bills, the hospital and the billing codes are fictional.",
+  },
+  {
+    term: "What you open is deleted after 7 days",
+    text: "Until then, a closed tab may be reopened in this browser, so take care on a shared computer.",
+  },
+];
 
 export default function Home() {
   return (
-    <main className="mx-auto max-w-[88rem] px-5 pb-20 wide:px-8">
-      <title>medbill-audit: check a hospital bill</title>
-      <div className="grid items-center gap-x-16 gap-y-10 py-10 wide:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] wide:py-16">
+    <main>
+      <title>medbill-audit: see what to question on a hospital bill</title>
+      <div className="mx-auto grid max-w-[88rem] items-start gap-4 px-5 pt-8 pb-9 wide:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] wide:gap-x-10 wide:px-8 wide:pt-12">
+        <h1 className="page-title">See what to question on a hospital bill</h1>
         <div>
-          <h1 className="page-title">Is your hospital bill right?</h1>
-          <p className="mt-5 max-w-prose text-lg">
-            Hospital bills can contain mistakes, and they are hard to read. This
-            tool goes through a bill line by line, marks what looks wrong and
-            explains why in plain words, so you know what to ask about.
+          <p className="max-w-[38rem] text-[1.125rem] text-pretty">
+            For patients and the people helping them. medbill-audit goes through
+            an itemized bill, marks the lines that may be wrong and explains why
+            in plain words, so you know what to ask the billing office.
           </p>
+          <div id={SAMPLE_AREA_ID} tabIndex={-1} className="mt-5 min-h-11">
+            <Suspense
+              fallback={
+                <>
+                  <p role="status" className="flex min-h-11 items-center">
+                    {LOADING_SAMPLE}
+                  </p>
+                  <WakingNotice />
+                </>
+              }
+            >
+              <SampleList />
+            </Suspense>
+          </div>
         </div>
-        <MarkedBillExample />
       </div>
 
-      <section aria-labelledby="samples" className="grid gap-x-16 gap-y-6 border-t border-rule pt-10 wide:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
-        <div>
-          <h2 id="samples" className="section-title">
-            Try it with a sample bill
+      <ExampleBill />
+
+      <div className="mx-auto grid max-w-[88rem] gap-11 px-5 pt-11 pb-16 wide:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] wide:gap-x-10 wide:px-8 wide:pt-14 wide:pb-20">
+        <section aria-labelledby="next">
+          <h2 id="next" className="section-title">
+            What happens when you open the sample
           </h2>
-          <p className="mt-2 max-w-prose text-muted">
-            You cannot upload your own bill here. Everything you open is private to
-            this browser tab and deleted after 7 days.
-          </p>
-        </div>
-        <Suspense
-          fallback={
-            <div>
-              <p>Loading sample bills…</p>
-              <WakingNotice />
-            </div>
-          }
-        >
-          <SampleList />
-        </Suspense>
-      </section>
+          <Facts facts={STEPS} itemClass="sm:grid" textClass="sm:mt-0" />
+          <a
+            href={`#${SAMPLE_AREA_ID}`}
+            className="mt-4 inline-flex min-h-11 items-center font-semibold text-action"
+          >
+            Go to the sample bill
+          </a>
+        </section>
+        <section aria-labelledby="limits">
+          <h2 id="limits" className="section-title">
+            Good to know first
+          </h2>
+          <Facts facts={LIMITS} itemClass="sm:grid wide:block" textClass="sm:max-wide:mt-0" />
+        </section>
+      </div>
     </main>
   );
 }
 
+function Facts({
+  facts,
+  itemClass,
+  textClass,
+}: {
+  facts: typeof STEPS;
+  itemClass: string;
+  textClass: string;
+}) {
+  return (
+    <dl className="mt-4 divide-y divide-rule border-y border-rule">
+      {facts.map(({ term, text }) => (
+        <div key={term} className={`grid-cols-[11rem_1fr] gap-x-6 py-[0.9rem] ${itemClass}`}>
+          <dt className="font-semibold">{term}</dt>
+          <dd className={`mt-[0.15rem] max-w-[38rem] ${textClass}`}>{text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 async function SampleList() {
-  return <Samples apiUrl={apiUrl()} samples={await listSamples()} />;
+  // A list that did not arrive is shown in place, so the rest of the page stays.
+  const samples = await listSamples().catch(() => undefined);
+  return <Samples apiUrl={apiUrl()} samples={samples} />;
 }

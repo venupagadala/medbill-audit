@@ -105,7 +105,7 @@ test("the PDF library loads only on the case page", async ({ page, openCase }) =
     if (request.url().includes("pdf.worker")) workers.push(new URL(request.url()).origin);
   });
   await page.goto(WEB_URL);
-  await expect(page.getByRole("button", { name: /^Check this bill/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check this sample bill/ })).toBeVisible();
   expect(workers).toEqual([]);
   await openCase();
   await expect(documentPage(page, "Hospital bill")).toBeVisible();

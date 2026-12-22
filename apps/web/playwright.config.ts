@@ -12,6 +12,9 @@ export const DATABASE_URL =
   process.env.DATABASE_URL ??
   "postgres://postgres:postgres@localhost:54329/medbill?sslmode=disable";
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
+export const API_URL = `http://localhost:${API_PORT}`;
+/** Nothing listens here, unless a test puts something there. */
+export const UNUSED_API_PORT = UNUSED_PORT;
 export const WEB_WITHOUT_API_URL = `http://localhost:${WEB_WITHOUT_API_PORT}`;
 export const WEB_WITH_WAKING_API_URL = `http://localhost:${WEB_WITH_WAKING_API_PORT}`;
 
@@ -37,7 +40,7 @@ export default defineConfig({
     },
     {
       command: `pnpm start --port ${WEB_PORT}`,
-      env: { API_URL: `http://localhost:${API_PORT}` },
+      env: { API_URL },
       url: WEB_URL,
     },
     {

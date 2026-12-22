@@ -1,10 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useRef, useState, useTransition } from "react";
 import type { Sample } from "@/lib/api/client";
+import { focusContent, SAMPLE_AREA_ID } from "@/lib/focus";
 import { openSample, type OpenResult } from "@/lib/open-sample";
 import { forgetToken } from "@/lib/session";
+import { LOADING_SAMPLE } from "@/lib/words";
 import { WakingNotice } from "./waking-notice";
 
 type Problem = Extract<OpenResult, { problem: string }>["problem"];
@@ -17,8 +19,11 @@ const PROBLEMS: Record<Problem, string> = {
     "The bill could not be opened because the service did not answer. It may still be waking up. Wait a minute, then try again.",
 };
 
-export function Samples({ apiUrl, samples }: { apiUrl: string; samples: Sample[] }) {
+/** What the home page offers to open. `samples` is missing when the list did not arrive. */
+export function Samples({ apiUrl, samples }: { apiUrl: string; samples: Sample[] | undefined }) {
   const router = useRouter();
+  const [isRetrying, startRetry] = useTransition();
+  const [hasRetried, setHasRetried] = useState(false);
   // Kept for the whole list: two bills opened at once would overwrite each
   // other's session.
   const [openingId, setOpeningId] = useState<string>();
@@ -37,36 +42,74 @@ export function Samples({ apiUrl, samples }: { apiUrl: string; samples: Sample[]
     setOpeningId(undefined);
   }
 
+  function tryAgain() {
+    focusContent(SAMPLE_AREA_ID);
+    setHasRetried(true);
+    startRetry(() => router.refresh());
+  }
+
   return (
-    <ul className="divide-y divide-rule">
-      {samples.map((sample) => (
-        <SampleRow
-          key={sample.id}
-          sample={sample}
-          isOpening={openingId === sample.id}
-          isDisabled={openingId !== undefined}
-          problem={failed?.sampleId === sample.id ? failed.problem : undefined}
-          onOpen={() => void open(sample.id)}
-        />
-      ))}
-    </ul>
+    <>
+      {/* Stays in the page, so that a screen reader hears what arrives in it. */}
+      <div role="status">
+        {isRetrying ? (
+          <p className="flex min-h-11 items-center">{LOADING_SAMPLE}</p>
+        ) : (
+          hasRetried && (
+            <p className="sr-only">{samples?.map(({ title }) => title).join(", ")}</p>
+          )
+        )}
+      </div>
+      {isRetrying ? (
+        <WakingNotice />
+      ) : !samples ? (
+        <>
+          <p role="alert" className="max-w-[38rem]">
+            The sample bill could not be loaded because the service did not answer. It may
+            still be waking up. Wait a minute, then try again.
+          </p>
+          <button type="button" className="button mt-3" onClick={tryAgain}>
+            Try again
+          </button>
+        </>
+      ) : samples.length === 0 ? (
+        <p>There is no sample bill to open right now. Please come back later.</p>
+      ) : (
+        <ul className="divide-y divide-rule">
+          {samples.map((sample, index) => (
+            <SampleRow
+              key={sample.id}
+              sample={sample}
+              buttonClass={index === 0 ? "button" : "button-quiet"}
+              isOpening={openingId === sample.id}
+              isDisabled={openingId !== undefined}
+              problem={failed?.sampleId === sample.id ? failed.problem : undefined}
+              onOpen={() => void open(sample.id)}
+            />
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
 function SampleRow({
   sample: { title, description },
+  buttonClass,
   isOpening,
   isDisabled,
   problem,
   onOpen,
 }: {
   sample: Sample;
+  buttonClass: string;
   isOpening: boolean;
   isDisabled: boolean;
   problem: Problem | undefined;
   onOpen: () => void;
 }) {
   const openButton = useRef<HTMLButtonElement>(null);
+  const label = isOpening ? "Opening the bill…" : "Check this sample bill";
 
   function openInNewSession() {
     openButton.current?.focus();
@@ -75,29 +118,30 @@ function SampleRow({
   }
 
   return (
-    <li className="py-6 first:pt-0">
-      <h3 className="text-lg font-semibold">{title}</h3>
-      <p className="mt-1 mb-4 max-w-prose text-muted">{description}</p>
+    <li className="py-4 first:pt-0 last:pb-0">
       {/* aria-disabled keeps the focus here while the bill opens. */}
       <button
         ref={openButton}
         type="button"
-        className="button"
+        className={buttonClass}
         aria-disabled={isDisabled}
+        aria-label={`${label}: ${title}`}
         onClick={onOpen}
       >
-        {isOpening ? "Opening the bill…" : "Check this bill"}
-        <span className="sr-only">: {title}</span>
+        {label}
       </button>
       {isOpening && <WakingNotice />}
       <div role="alert">
-        {problem && <p className="mt-3 max-w-prose">{PROBLEMS[problem]}</p>}
+        {problem && <p className="mt-3 max-w-[38rem]">{PROBLEMS[problem]}</p>}
       </div>
       {problem === "case_limit_reached" && (
         <button type="button" className="button-quiet mt-3" onClick={openInNewSession}>
           Start a new session
         </button>
       )}
+      <p className="mt-3 max-w-[38rem] text-[0.9375rem] wrap-anywhere text-muted">
+        <strong className="font-semibold text-ink">{title}.</strong> {description}
+      </p>
     </li>
   );
 }

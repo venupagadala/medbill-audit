@@ -171,7 +171,7 @@ test("a failed case gives the reason and a way on", async ({ page, openCase, sav
   await expect(page.getByRole("button", { name: /^Note/ })).toHaveCount(0);
   await expectAccessible(page);
   await page.getByRole("link", { name: "See the sample bills" }).click();
-  await expect(page.getByRole("button", { name: /^Check this bill/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check this sample bill/ })).toBeVisible();
 });
 
 test("a bill without line items explains how to ask for them", async ({ page, openCase, saveResults }) => {
@@ -258,7 +258,7 @@ test("an expired session says so and leads back to the samples", async ({ page, 
   await expect(page.getByRole("heading", { name: "Your private session has ended" })).toBeVisible();
   await expectAccessible(page);
   await page.getByRole("link", { name: "See the sample bills" }).click();
-  await expect(page.getByRole("button", { name: /^Check this bill/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check this sample bill/ })).toBeVisible();
 });
 
 test("a case opened without its session is not shown", async ({ page, openCase }) => {

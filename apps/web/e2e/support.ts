@@ -48,7 +48,7 @@ export const test = base.extend<Fixtures>({
     });
     await provide(async () => {
       await page.goto(WEB_URL);
-      await page.getByRole("button", { name: /^Check this bill/ }).click();
+      await page.getByRole("button", { name: /^Check this sample bill/ }).click();
       await page.waitForURL(/\/cases\//);
       return opened.at(-1)!;
     });
