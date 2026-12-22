@@ -21,12 +21,16 @@ from fastapi.responses import JSONResponse
 from medbill_contracts.models import Error, Health, Status
 from psycopg.conninfo import conninfo_to_dict
 
+from medbill_ai.jobs import WrongRole
 from medbill_ai.provider import Gemini, ProviderError
 from medbill_ai.worker import Worker
 
 MIN_SECRET_LENGTH = 32
 # Written in this public repository for local use.
-PUBLISHED_SECRET = "local-wake-secret-not-for-production"  # noqa: S105
+PUBLISHED_SECRETS = (
+    "local-wake-secret-not-for-production",
+    "local-sweep-secret-not-for-production",
+)
 PUBLISHED_PASSWORD = "local-ai-password-not-for-production"  # noqa: S105
 ENCRYPTED = ("require", "verify-ca", "verify-full")
 DEFAULT_DAILY_CALLS = 20
@@ -46,14 +50,15 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
-        for name in ("AI_DATABASE_URL", "AI_WAKE_SECRET"):
-            if not env.get(name):
-                raise SettingsError(f"{name} is not set")
-        secret = env["AI_WAKE_SECRET"]
+        secret = env.get("AI_WAKE_SECRET", "").strip()
+        if not env.get("AI_DATABASE_URL"):
+            raise SettingsError("AI_DATABASE_URL is not set")
+        if not secret:
+            raise SettingsError("AI_WAKE_SECRET is not set")
         hosted = _check_database(env["AI_DATABASE_URL"])
         if len(secret) < MIN_SECRET_LENGTH:
             raise SettingsError(f"AI_WAKE_SECRET must be at least {MIN_SECRET_LENGTH} characters")
-        if hosted and secret == PUBLISHED_SECRET:
+        if hosted and secret in PUBLISHED_SECRETS:
             raise SettingsError("AI_WAKE_SECRET is a published placeholder; set a random value")
         samples = Path(env.get("SAMPLES_DIR") or "data/samples")
         if not samples.is_dir():
@@ -114,7 +119,7 @@ def create_app(wake_secret: str, worker: Worker) -> FastAPI:
     def wake(authorization: Annotated[str, Header()] = "") -> Response:
         scheme, _, token = authorization.partition(" ")
         # Comparing hashes keeps the time independent of the secret's length too.
-        if scheme != "Bearer" or not hmac.compare_digest(_hash(token), _hash(wake_secret)):
+        if scheme != "Bearer" or not hmac.compare_digest(_hash(token.strip()), _hash(wake_secret)):
             refused = Error(code="unauthorized", message="The secret is missing or wrong.")
             return JSONResponse(refused.model_dump(), status_code=401)
         worker.wake()
@@ -127,10 +132,15 @@ def _hash(text: str) -> bytes:
     return hashlib.sha256(text.encode()).digest()
 
 
-def serve(app: FastAPI, port: int) -> None:
+def serve(settings: Settings, worker: Worker) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    try:
+        worker.check_database()
+    except WrongRole:
+        sys.exit("ai stopped: AI_DATABASE_URL must use a login with only the medbill_ai role")
+    app = create_app(settings.wake_secret, worker)
     # The access log would write whatever a stranger puts in an address.
-    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)  # noqa: S104
+    uvicorn.run(app, host="0.0.0.0", port=settings.port, access_log=False)  # noqa: S104
 
 
 def main() -> None:
@@ -142,7 +152,7 @@ def main() -> None:
     worker = Worker(
         settings.database_url, settings.samples, provider, provider.model, settings.daily_calls
     )
-    serve(create_app(settings.wake_secret, worker), settings.port)
+    serve(settings, worker)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 from typing import Any
 
 import pytest
-from database import ROOT, SAMPLES
+from database import ROOT, SAMPLES, Database
 from fastapi.testclient import TestClient
 from medbill_ai import main
 from medbill_ai.main import (
     PUBLISHED_PASSWORD,
-    PUBLISHED_SECRET,
+    PUBLISHED_SECRETS,
     Settings,
     SettingsError,
     create_app,
@@ -15,7 +15,7 @@ from medbill_ai.main import (
 SECRET = "test-wake-secret-0123456789abcdef"  # noqa: S105
 LOCAL = {
     "AI_DATABASE_URL": f"postgres://medbill_ai_local:{PUBLISHED_PASSWORD}@localhost:1/none",
-    "AI_WAKE_SECRET": PUBLISHED_SECRET,
+    "AI_WAKE_SECRET": PUBLISHED_SECRETS[0],
     "SAMPLES_DIR": str(SAMPLES),
 }
 
@@ -39,9 +39,11 @@ def test_health_needs_no_secret() -> None:
     assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
 
-def test_the_shared_secret_wakes_the_worker() -> None:
+@pytest.mark.parametrize("space", ["", " "])  # The API sends its secret untrimmed.
+def test_the_shared_secret_wakes_the_worker(space: str) -> None:
     client, worker = make_client()
-    response = client.post("/internal/wake", headers={"Authorization": f"Bearer {SECRET}"})
+    headers = {"Authorization": f"Bearer {space}{SECRET}"}
+    response = client.post("/internal/wake", headers=headers)
     assert (response.status_code, response.content, worker.wakes) == (202, b"", 1)
 
 
@@ -112,6 +114,40 @@ def test_the_service_refuses_unsafe_settings(changes: dict[str, str], named: str
     assert "hunter2" not in str(raised.value)
 
 
+@pytest.mark.parametrize("secret", [*PUBLISHED_SECRETS, f" {PUBLISHED_SECRETS[0]}\n"])
+def test_a_hosted_service_refuses_the_published_secrets(secret: str) -> None:
+    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": secret}
+    with pytest.raises(SettingsError, match="published placeholder"):
+        Settings.from_env({**LOCAL, **hosted})
+
+
+def test_spaces_do_not_count_towards_the_secret_s_length() -> None:
+    with pytest.raises(SettingsError, match="at least 32"):
+        Settings.from_env({**LOCAL, "AI_WAKE_SECRET": "short".ljust(40)})
+
+
+def test_the_service_does_not_start_with_the_owner_role(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("uvicorn.run", lambda *a, **o: pytest.fail("The service started"))
+    for name, value in {**LOCAL, "GEMINI_API_KEY": "test-key"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("AI_DATABASE_URL", db.owner_url)
+    with pytest.raises(SystemExit, match="medbill_ai role"):
+        main.main()
+
+
+def test_the_service_starts_while_the_database_is_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A paused database comes back later. The log says so, and health does not depend on it."""
+    apps: list[Any] = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: apps.append(app))
+    away = LOCAL["AI_DATABASE_URL"].replace("localhost", "127.0.0.1")
+    for name, value in {**LOCAL, "GEMINI_API_KEY": "k", "AI_DATABASE_URL": away}.items():
+        monkeypatch.setenv(name, value)
+    main.main()
+    assert TestClient(apps[0]).get("/healthz").status_code == 200
+
+
 def test_hosted_settings_with_real_secrets_are_accepted() -> None:
     hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": SECRET}
     assert Settings.from_env({**LOCAL, **hosted}).wake_secret == SECRET
@@ -133,4 +169,4 @@ def test_the_service_does_not_start_without_its_settings(
 def test_the_published_values_are_the_ones_refused(file: str) -> None:
     text = (ROOT / file).read_text()
     assert PUBLISHED_PASSWORD in text
-    assert file.endswith(".sql") or PUBLISHED_SECRET in text
+    assert file.endswith(".sql") or all(secret in text for secret in PUBLISHED_SECRETS)

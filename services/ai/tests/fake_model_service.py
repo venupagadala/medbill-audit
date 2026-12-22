@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ai_fakes import SampleModel
-from medbill_ai.main import Settings, create_app, serve
+from medbill_ai.main import Settings, serve
 from medbill_ai.table import TableText
 from medbill_ai.worker import Worker
 
@@ -23,4 +23,4 @@ if __name__ == "__main__":
     worker = Worker(
         settings.database_url, settings.samples, model, "fake-model", settings.daily_calls
     )
-    serve(create_app(settings.wake_secret, worker), settings.port)
+    serve(settings, worker)
