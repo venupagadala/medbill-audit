@@ -1,24 +1,385 @@
 @import "tailwindcss";
+@import "@fontsource-variable/public-sans/index.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  color-scheme: light dark;
+  --canvas: #f3f5f4;
+  --desk: #dfe4e2;
+  --ink: #18211f;
+  --muted: #53605c;
+  --rule: #cbd3d0;
+  --control-border: #74827d;
+  --action: #17496b;
+  --on-action: #ffffff;
+  --selected: #fff3bf;
+  --documents-height: 42dvh;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --canvas: #141918;
+    --desk: #0b0e0d;
+    --ink: #e7ecea;
+    --muted: #a5b1ad;
+    --rule: #35403c;
+    --control-border: #7d8b86;
+    --action: #a3cfec;
+    --on-action: #0d2231;
+    --selected: #37331c;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: system-ui, sans-serif;
+@theme inline {
+  --breakpoint-wide: 50rem;
+  --font-sans: "Public Sans Variable", system-ui, sans-serif;
+  --color-canvas: var(--canvas);
+  --color-desk: var(--desk);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-action: var(--action);
+  --color-selected: var(--selected);
+}
+
+@layer base {
+  html {
+    background: var(--canvas);
+    color: var(--ink);
+    line-height: 1.55;
+  }
+
+  /* On a phone, what gets the focus must not hide under the documents. */
+  @media (max-width: 49.99rem) and (min-height: 30rem) {
+    html:has(.documents) {
+      scroll-padding-top: calc(var(--documents-height) + 0.5rem);
+    }
+  }
+
+  a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--action);
+    outline-offset: 2px;
+  }
+
+  /* Holds the focus for the next key press; there is nothing to operate. */
+  [tabindex="-1"]:focus-visible {
+    outline: none;
+  }
+}
+
+@layer components {
+  .page-title {
+    font-size: clamp(1.9rem, 1.4rem + 2vw, 3rem);
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  .section-title {
+    font-size: 1.375rem;
+    font-weight: 650;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+
+  .button,
+  .button-quiet {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    border: 1px solid var(--action);
+    border-radius: 0.375rem;
+    padding: 0.5rem 1.1rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .button {
+    background: var(--action);
+    color: var(--on-action);
+  }
+
+  .button-quiet {
+    color: var(--action);
+  }
+
+  .button[aria-disabled="true"] {
+    cursor: progress;
+    opacity: 0.65;
+  }
+
+  /* Documents stay black on white in dark mode, like the paper they stand for. */
+  .paper {
+    background: #ffffff;
+    color: #18211f;
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.08),
+      0 2px 10px rgb(0 0 0 / 0.1);
+  }
+
+  .sheet {
+    position: relative;
+    container-type: inline-size;
+    isolation: isolate;
+  }
+
+  /* Fills the page whatever its own size, so it cannot drift from the marks. */
+  .sheet canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* The number that ties a mark on the page to its note. */
+  .badge {
+    display: inline-grid;
+    place-items: center;
+    border-radius: 0.2rem;
+    background: #18211f;
+    color: #ffffff;
+    font-size: 0.75rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * The documents. On a phone they stay in view while the notes scroll below
+   * them; on a wide screen they stay beside the notes.
+   */
+  .documents {
+    display: flex;
+    height: 75dvh;
+    flex-direction: column;
+    border-block: 1px solid var(--rule);
+    background: var(--canvas);
+  }
+
+  @media (min-height: 30rem) {
+    .documents {
+      position: sticky;
+      z-index: 10;
+      top: 0;
+      height: var(--documents-height);
+    }
+  }
+
+  @media (min-width: 50rem) {
+    .documents {
+      position: sticky;
+      top: 1rem;
+      height: calc(100dvh - 2rem);
+      border: 1px solid var(--rule);
+      border-radius: 0.375rem;
+      overflow: clip;
+    }
+  }
+
+  .desk {
+    flex: 1;
+    overflow: auto;
+    background: var(--desk);
+  }
+
+  .desk:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .pages {
+    display: grid;
+    gap: 1rem;
+    padding: 0.75rem;
+  }
+
+  .tool {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    border-radius: 0.375rem;
+    padding: 0 0.6rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--action);
+  }
+
+  .paper .tool {
+    color: #17496b;
+  }
+
+  .tool[aria-disabled="true"] {
+    color: var(--muted);
+    cursor: default;
+  }
+
+  /*
+   * A mark on the page. The colors do not change with the theme because the
+   * paper does not. The number, the line and its thickness carry the meaning.
+   */
+  .mark {
+    position: absolute;
+    border-bottom: max(1px, 0.25cqw) solid #8a6a00;
+    background: #fff3c4;
+    /* Like a highlighter: the print under it stays black. */
+    mix-blend-mode: multiply;
+  }
+
+  .mark:hover {
+    background: #ffe680;
+  }
+
+  .mark[aria-current] {
+    z-index: 1;
+    outline: max(1px, 0.25cqw) solid #18211f;
+    border-bottom-color: transparent;
+    background: #ffdf57;
+  }
+
+  .mark:focus-visible {
+    z-index: 2;
+    outline: 3px solid #17496b;
+    outline-offset: 2px;
+  }
+
+  .mark-number {
+    position: absolute;
+    top: 50%;
+    right: calc(100% + 0.2rem);
+    width: 1.25em;
+    height: 1.25em;
+    border: 1px solid #18211f;
+    background: #ffffff;
+    color: #18211f;
+    /* Grows with the page, so numbers on neighboring lines never overlap. */
+    font-size: 2.1cqw;
+    transform: translateY(-50%);
+  }
+
+  .mark[aria-current] .mark-number {
+    background: #18211f;
+    color: #ffffff;
+  }
+
+  /* The note that explains a mark. */
+  .note {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 0.9rem;
+    border-bottom: 1px solid var(--rule);
+    padding: 1.25rem 0.75rem 1.25rem 0;
+  }
+
+  .note[data-selected] {
+    background: var(--selected);
+    box-shadow: -0.75rem 0 0 var(--selected);
+  }
+
+  .note-title {
+    text-align: left;
+  }
+
+  .note:hover .note-title {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  /* The whole note can be clicked; only its title takes the focus. */
+  .note-title::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+
+  .evidence-link {
+    position: relative;
+    display: flex;
+    width: 100%;
+    min-height: 2.75rem;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.4rem;
+    text-align: left;
+  }
+
+  .appears-late {
+    animation: appear 0s 5s backwards;
+  }
+
+  @keyframes appear {
+    from {
+      visibility: hidden;
+    }
+  }
+
+  .example-mark {
+    background: #ffe680;
+    border-block: 2px solid #ffffff;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    figcaption .badge,
+    .note .badge {
+      background: #e7ecea;
+      color: #18211f;
+    }
+  }
+}
+
+/* pdf.js places real text over the picture of a page and sets the variables. */
+.text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.text-layer > :not(.markedContent),
+.text-layer .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.text-layer .markedContent {
+  display: contents;
+}
+
+/* pdf.js lays the text of a turned page out unturned. */
+.text-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.text-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.text-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
 }

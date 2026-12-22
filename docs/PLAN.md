@@ -46,7 +46,7 @@ Contract, database schema, fictional codes, first sample, CI and agent rules.
 | Chunk | Delivers | Needs |
 |---|---|---|
 | 4A Benchmark | Fixed 100-bill test set, one command, saved results, attack samples | 1A, 2C, 3A |
-| 4B Training pipeline | Training data, LoRA script, scoring with the same code | 1A, 1C |
+| 4B Training pipeline | Training data of unfamiliar table columns, LoRA script, scoring with the same code | 1A, 1C |
 | 4C Load test | Script, response times, first bottleneck | 2D |
 | 4D Security review | Whole app checked against the threat table | 3A to 3C |
 
@@ -56,7 +56,7 @@ Contract, database schema, fictional codes, first sample, CI and agent rules.
 
 | Chunk | Delivers | Needs |
 |---|---|---|
-| 5A Fine-tuning | Trained model compared with its untuned version and a hosted model | 4A, 4B, Kaggle |
+| 5A Fine-tuning | Trained model compared with its untuned version and a hosted model; the whole pipeline with and without a model | 4A, 4B, Kaggle |
 | 5B Model demo | Hugging Face page with saved examples | 5A |
 | 5C Launch polish | Monitoring, accessibility, README with measured results | 4A to 4D |
 
