@@ -27,7 +27,7 @@ Venu may be running the app from `.worktrees/2b-viewer`, whose branch is merged.
 2. Rebase 2C onto `main` with `git rebase --onto origin/main b6a5d67`, open its pull request and merge.
 3. Rebase 2A the same way. Use the `audit.py` from 2C, adapt to the new extraction interface, run `make generate`, and update the viewer's browser fixtures, which expect a sample case to be `queued`. Then review again.
 4. Deployment (2D, #14). Ask Venu before anything goes online.
-5. Pause. Sprint 3 is defined in #17, #18, #26 and #29 to #35. Mock-ups for #17, #18, #29 and #30 are in `.git/vsdlc/sprint3-ux/` on Venu's machine and are not approved yet. #19 (fair share of model calls) must be merged before chat, letters or uploads go online. #25 removes an exception from the dependency scan.
+5. Pause. Sprint 3 is defined in #17, #18, #26 and #29 to #35. Mock-ups for #17, #18, #29 and #30 are in `.git/vsdlc/sprint3-ux/` on Venu's machine and are not approved yet. #19 (fair share of model calls) must be merged before chat or letters go online, and before uploads are built. #25 removes an exception from the dependency scan.
 
 `vsdlc status --pr <n>` shows the phase of a pull request.
 

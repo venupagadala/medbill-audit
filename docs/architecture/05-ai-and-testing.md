@@ -7,11 +7,11 @@
 1. Read words and their positions from the PDF. Scanned pages go through OCR first.
 2. Code splits the charge table into cells and works out what each column holds, from its heading and from its contents: dates, times, codes, whole numbers or amounts. Totals and header values are read from their labels.
 3. **If code recognises every column, no model is called.** Nothing leaves the service.
-4. If some columns are unclear, a model is asked once which field each one holds. It sees heading words from a fixed list of billing terms, the kind of value in each column and comparisons between columns, never a value from the document. Its answer is one field from a fixed list, or "unknown". Code keeps the answer only when the printed amounts support it. See [security](07-security.md#rules).
+4. If some columns are unclear, a model is asked once which field each one holds. It sees heading words from a fixed list of billing terms, the kind of value in each column and comparisons between columns, never a value from the document. Its answer is one field from a fixed list, or "unknown". Code keeps an answer about an amount only when the printed amounts support it, and any other answer only when the column holds that kind of value. See [security](07-security.md#rules).
 5. Code reads every value from its cell, so each one has an exact position to highlight. The model never copies or writes a value. A text value that contains a personal detail is left out and marked unclear.
 6. Anything still unclear goes to the user for confirmation.
 
-**Why the model does not copy the bill:** once the columns are known, code reads every value exactly, so a model could only add cost, delay and mistakes, and it would see more of the bill. What code cannot do well is understand headings that nobody listed, and real hospitals word them in many ways.
+**Why the model does not copy the bill:** once the columns are known, code reads every value exactly, so a model could only add cost, delay and mistakes, and it would see more of the bill. What code cannot do well is understand every combination of billing words in a heading, and real hospitals word them in many ways.
 
 **Why text and positions, rather than page images:** a digital PDF already contains the exact words and their positions, so code can read values and place highlights without guessing. No image of the bill has to leave the service, and it needs less memory. Published results are mixed: a [benchmark on invoices and receipts](https://arxiv.org/html/2509.04469v1) found image input generally better. So this is the better fit for our limits, not proven to be more accurate. Image input is a stretch comparison.
 
