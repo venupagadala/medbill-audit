@@ -495,6 +495,7 @@ def test_two_modifiers_in_one_column_on_one_line_are_unclear() -> None:
         ("Chest image at 20:30", "serviceTime"),
         ("Chest image DEMO-302", "code"),
         ("Chest image $5.00", "chargeCents"),
+        ("Chest image 10/12/2026", "serviceDate"),
     ],
 )
 def test_a_value_inside_a_description_makes_the_field_unclear(description: str, field: str) -> None:
@@ -615,6 +616,79 @@ def test_a_list_after_the_total_without_codes_is_not_read() -> None:
 def test_a_note_in_columns_under_a_row_does_not_end_the_headings() -> None:
     page = charges(ITEM) + cells(236, "See", "note", "about this visit") + cells(254, *ITEM)
     assert [x.chargeCents for x in lines_of(extract(page))] == [14000, 14000]
+
+
+@pytest.mark.parametrize(
+    ("headings", "values", "field"),
+    [
+        (("Price", "Extended price"), ("$70.00", "$140.00"), "chargeCents"),
+        (("Fee", "Line total"), ("$70.00", "$140.00"), "chargeCents"),
+        (("Cost", "Net charge"), ("$70.00", "$140.00"), "chargeCents"),
+        (("Ref", "Service code"), ("DEMO-901", "DEMO-902"), "code"),
+        (("Ref", "Billing code"), ("DEMO-901", "DEMO-902"), "code"),
+        (("Day", "Treated"), ("2026-10-14", "2026-10-12"), "serviceDate"),
+        (("At", "Began"), ("08:15", "07:00"), "serviceTime"),
+        (("Times", "Sessions"), ("1", "2"), "units"),
+        (("Flag", "Marker"), ("M1", "M2"), "modifiers"),
+    ],
+)
+def test_a_second_column_nothing_accounts_for_leaves_the_field_unclear(
+    headings: tuple[str, str], values: tuple[str, str], field: str
+) -> None:
+    lead = ("Date", "2026-10-14") if field == "code" else ("Code", "DEMO-301")
+    tail = () if field == "chargeCents" else (("Amount", "$5.00"),)
+    columns = [lead, *zip(headings, values, strict=True), *tail]
+    result = bill_of(tuple(h for h, _ in columns), tuple(v for _, v in columns))
+    assert getattr(lines_of(result)[0], field) is None and f"lines/0/{field}" in paths(result)
+
+
+def test_a_column_that_is_another_field_by_its_heading_does_not_count() -> None:
+    # Two discount columns settle no discount, and neither can be the charge.
+    result = bill_of(
+        ("Date", "Item", "Price", "Discount", "Discount"),
+        ("2026-10-14", "Image", "$9.00", "$1.00", "$2.00"),
+    )
+    assert lines_of(result)[0].chargeCents == 900
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Opening balance",
+        "Payment received",
+        "Insurance payment",
+        "Brought forward",
+        "Prior charges",
+    ],
+)
+def test_a_line_that_tells_of_a_sum_or_a_payment_is_not_a_charge(words: str) -> None:
+    page = charges(ITEM, ITEM) + cells(254, "2026-10-14", "", words, "", "$500.00")
+    assert [x.chargeCents for x in lines_of(extract(page))] == [14000, 14000]
+
+
+def numbered(first: str, second: str) -> BillExtraction:
+    page = line(200, "Date", "Code", "Line", "Amount", at=EOB_AT[:4])
+    for y, number in ((218, first), (236, second)):
+        page += line(y, "2026-10-14", "DEMO-301", number, "$5.00", at=EOB_AT[:4])
+    said = '{"columns": [{"column": 3, "field": "units"}]}'
+    return extract(page, provider=FakeProvider(reply=said))
+
+
+def test_line_numbers_are_not_units_on_a_models_word() -> None:
+    assert [x.units for x in lines_of(numbered("1", "2"))] == [None, None]
+    assert [x.units for x in lines_of(numbered("2", "2"))] == [2, 2]
+
+
+@pytest.mark.parametrize("headings", [("Standard", "Allowed"), ("Standard", "Rate")])
+def test_a_charge_is_borne_out_only_by_an_allowed_amount_that_is_known(
+    headings: tuple[str, str],
+) -> None:
+    page = line(200, "Date", "Service", *headings, at=EOB_AT[:4])
+    page += line(218, "2026-10-14", "Image", "$140.00", "$100.00", at=EOB_AT[:4])
+    result = extract_eob(make_pdf(page), FakeProvider({"standard": "billed", "rate": "allowed"}))
+    assert result.eob
+    known = headings[1] == "Allowed"
+    assert result.eob.lines[0].billedCents == (14000 if known else None)
 
 
 def test_logs_and_errors_hold_no_bill_text(caplog: pytest.LogCaptureFixture) -> None:

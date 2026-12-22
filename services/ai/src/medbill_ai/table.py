@@ -67,10 +67,13 @@ _TOTAL_LABELS = {
 }
 _SUMS_UP = re.compile(r"\b(?:sub-?total|total|balance)\b", re.IGNORECASE)
 _SUBTOTAL = re.compile(r"^\W*sub-?total\b", re.IGNORECASE)
-# A dated line made of these words alone carries a sum forward and is no charge.
-_CARRIED = frozenset(
-    "amount balance brought carried charges daily date day due for forward of previous prior "
-    "sub subtotal to total usd".split()
+# A line made of these words alone, with one that tells of a sum, is no charge.
+_SUM_WORDS = frozenset(
+    "balance brought carried forward payment payments previous prior subtotal total".split()
+)
+_CARRIED = _SUM_WORDS | frozenset(
+    "amount charges check closing daily date day due for insurance of opening patient received "
+    "sub thank to usd you".split()
 )
 _TWO_DIGITS = re.compile(r"\d\d")
 _SSN = re.compile(r"\d{3}-?\d{2}-?\d{4}")
@@ -185,23 +188,6 @@ def _leading_code(text: str) -> str | None:
     return code if rest and CODE.fullmatch(code) and not code.isdigit() else None
 
 
-def _missed(text: str) -> set[str]:
-    """The fields that text which is not sent may hold."""
-    words = tokens(DATE.sub(" ", text))
-    found = set()
-    if DATE.search(text):
-        found.add("date")
-    if any(clock(word) for word in words if ":" in word):
-        found.add("time")
-    if any(CODE.fullmatch(word) and not word.isdigit() for word in words):
-        found.add("code")
-    if any(MODIFIER.fullmatch(word) or _TWO_DIGITS.fullmatch(word) for word in words):
-        found.add("modifiers")
-    if amounts(text):
-        found.add("amount")
-    return found
-
-
 def _inside(text: str) -> set[str]:
     """The fields that a description may also hold, which its text does not give."""
     words = tokens(DATE.sub(" ", text))
@@ -289,7 +275,8 @@ def _classify(line: Line, cells: list[Cell], dated: bool) -> _Line:
     said = {word.casefold() for word in re.findall(r"[A-Za-z]+", DATE.sub(" ", line.text))}
     summing = _plain(cells[0].text) in _TOTAL_LABELS or bool(
         _SUBTOTAL.search(line.text)
-        or (_SUMS_UP.search(line.text) and (not keyed or said <= _CARRIED))
+        or (_SUMS_UP.search(line.text) and not keyed)
+        or (said & _SUM_WORDS and said <= _CARRIED)
     )
     total = bool(_totals(cells)) and not keyed
     return _Line(

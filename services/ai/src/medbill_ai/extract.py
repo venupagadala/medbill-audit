@@ -118,6 +118,23 @@ def _certain(columns: dict[str, Column]) -> dict[str, str]:
     return fields
 
 
+def _may_hold(column: Column, name: str) -> bool:
+    held = set(CAN_HOLD[column.kind])
+    other = names(column.title) & held
+    return name in held and (not other or name in other)
+
+
+def _counts_rows(rows: list[Row], key: str) -> bool:
+    """Whether a column only numbers the rows: 1, 2, 3."""
+    cells = [row.cells[key] for row in rows if key in row.cells]
+    first = int(cells[0]) if cells and cells[0].isdecimal() else None
+    return (
+        first is not None
+        and len(cells) > 1
+        and cells == [str(n) for n in range(first, first + len(cells))]
+    )
+
+
 def _cents(row: Row, key: str | None) -> int | None:
     return _money(row.cells.get(key, "")) if key else None
 
@@ -220,6 +237,8 @@ class _Reader:
         for key, column in prepared.columns.items():
             tables[int(key.split(".")[0])][key] = column
         self.fields = {table: _certain(columns) for table, columns in tables.items()}
+        # Fields of each table whose column printed amounts bear out.
+        self.settled: dict[int, set[str]] = {table: set() for table in tables}
         doubtful = {
             table: [key for key in columns if key not in self.fields[table].values()]
             for table, columns in tables.items()
@@ -248,13 +267,18 @@ class _Reader:
                     and name in CAN_HOLD[prepared.columns[key].kind]
                 }
                 rows = [row for row in prepared.charges if row.table == table]
-                certain |= _verified(
+                for name in ("units", "modifiers"):  # Never a line number.
+                    if name in named and _counts_rows(rows, named[name]):
+                        del named[name]
+                verified = _verified(
                     named,
                     certain,
                     [k for k in doubtful[table] if prepared.columns[k].kind == "amount"],
                     rows,
                     self.totals() if len(tables) == 1 else {},
                 )
+                certain |= verified
+                self.settled[table] = verified.keys() & set(AMOUNTS)
 
     def totals(self) -> dict[str, int]:
         """The printed totals that the lines of one column must add up to."""
@@ -296,12 +320,10 @@ class _Reader:
         cell = row.cells.get(key) if key else None
         if name == "date" and cell is None:
             cell = row.day
-        # A filled column that no field has taken may hold this, or a part of it.
-        stray = any(
-            name in CAN_HOLD[self.prepared.columns[k].kind]
-            and (key is None or name == "modifiers" or not self.prepared.columns[k].title)
-            for k in row.cells
-            if k not in fields.values()
+        # A filled column that no field has taken may hold this, or a part of it,
+        # unless its heading names another field or printed amounts settled this one.
+        stray = name not in self.settled[row.table] and any(
+            _may_hold(self.prepared.columns[k], name) for k in row.cells if k not in fields.values()
         )
         found = None
         if name in row.unread or (name in AMOUNTS and "amount" in row.unread):
