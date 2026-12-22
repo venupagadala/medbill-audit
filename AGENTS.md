@@ -35,6 +35,10 @@ medbill-audit finds possible errors in itemized US hospital bills. In a new chat
 
 Venu approved autonomy `L2` on 2026-12-21: push, open issues and pull requests, and merge reviewed work without asking. Still ask before deploying, spending money, creating accounts, using real data, changing the approved scope or security rules, or deleting anything that cannot be recovered.
 
+### Who does what
+
+Venu asked for the toolkit's roles on 2026-12-22. For a change that visitors can see, the `product-owner` writes or refines the issue, the `ux-engineer` posts a brief before the build, and the `qa-engineer` and `ux-engineer` test the finished screens. `require` in `.vsdlc/repo.json` enforces the two reports. For a new screen or a redesign, show Venu the mock-up before building. Every other change skips these roles, but never the review and the sign-off.
+
 ### Working in parallel
 
 | Area | Owns |
