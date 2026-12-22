@@ -1,8 +1,8 @@
 // Loading and opening the sample from the home page, in every state.
-import type { Page, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { SAMPLE_AREA_ID } from "../src/lib/focus";
 import { WEB_URL } from "../playwright.config";
-import { CASES_URL, DESKTOP, HEADLINE, openButtons, SAMPLE, SAMPLES_URL } from "./home-page";
+import { answer, CASES_URL, DESKTOP, HEADLINE, lines, openButtons, SAMPLE, SAMPLES_URL } from "./home-page";
 import { expect, expectAccessible, PHONE, sampleButton, test } from "./support";
 
 const CORS = { "Access-Control-Allow-Origin": WEB_URL };
@@ -421,3 +421,96 @@ test("a bill that opens after the visitor went Back does not take them to it", a
   await page.waitForLoadState("networkidle");
   await expect(page).toHaveURL(`${WEB_URL}/cases/${first}`);
 });
+
+/** A phone whose header button was pressed and whose menu was closed again, before there is any news. */
+async function closeMenuBeforeTheNews(page: Page, size: { width: number; height: number }) {
+  let fail = () => {};
+  const held = new Promise<void>((resolve) => (fail = resolve));
+  await page.route(CASES_URL, async (route) => {
+    await held;
+    await route.abort();
+  });
+  await page.clock.install();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize(size);
+  await page.goto(WEB_URL);
+  await expect(sampleButton(page)).toBeVisible();
+  await press(page, "header");
+  await page.getByRole("button", { name: "Menu" }).click();
+  return {
+    failure: async () => {
+      fail();
+      await expect(alert(page, NOT_OPENED)).toBeVisible();
+    },
+    "waking notice": async () => {
+      await page.clock.fastForward(5_000);
+      await expect(page.getByRole("banner").getByText(WAKING)).toBeVisible();
+    },
+  };
+}
+
+const headerMessage = (page: Page) => page.getByRole("banner").locator(".pop p").filter({ hasText: /./ });
+
+/** Whether a visitor can see the middle of an element: it is in the window with nothing over it. */
+const isUncovered = (element: Locator) =>
+  element.evaluate((target) => {
+    const box = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+
+for (const news of ["failure", "waking notice"] as const) {
+  test(`the header's ${news} never covers the answer to a pressed line`, async ({ page }) => {
+    const arrive = await closeMenuBeforeTheNews(page, PHONE);
+    await arrive[news]();
+    const pressed = new Set<number>();
+    for (const [index, line] of (await lines(page).all()).entries()) {
+      for (const height of [20, 150, 300, 420, 540, 660, 780, 830]) {
+        await line.evaluate((element, to) => {
+          const box = element.getBoundingClientRect();
+          scrollTo({ top: scrollY + box.top + box.height / 2 - to, behavior: "instant" });
+        }, height);
+        // What lies under the message or the answer cannot be pressed.
+        if (!(await isUncovered(line))) continue;
+        await line.click();
+        pressed.add(index);
+        expect(await isUncovered(answer(page).getByRole("heading")), `line ${index} at ${height}`).toBe(true);
+        await expect(headerMessage(page)).toBeInViewport({ ratio: 1 });
+      }
+    }
+    expect(pressed.size).toBe(await lines(page).count());
+
+    // The menu and the sections stay within reach.
+    await page.getByRole("button", { name: "Menu" }).click();
+    await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
+    await expect.poll(() => isUncovered(page.locator("#privacy h2").first())).toBe(true);
+    await expect(headerMessage(page)).toBeInViewport({ ratio: 1 });
+  });
+
+  test(`the header's ${news} leaves room on a small window with doubled text`, async ({ page }) => {
+    const browser = await page.context().newCDPSession(page);
+    await browser.send("Page.enable");
+    await browser.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    const size = { width: 320, height: 640 };
+    const arrive = await closeMenuBeforeTheNews(page, size);
+    await lines(page).last().evaluate((line) => line.scrollIntoView({ block: "end", behavior: "instant" }));
+    const before = await stillness(page);
+    await arrive[news]();
+    expect(await stillness(page)).toEqual(before);
+
+    const panel = (await page.getByRole("navigation", { name: "Main" }).boundingBox())!;
+    expect(size.height - (panel.y + panel.height)).toBeGreaterThanOrEqual(size.height / 4);
+    const parts = [headerButton(page), headerMessage(page)];
+    if (news === "failure") parts.push(page.getByRole("button", { name: "Close" }));
+    for (const part of parts) {
+      // Scrolls the panel only: the header is stuck to the top.
+      await part.evaluate((element) => element.scrollIntoView({ block: "nearest", behavior: "instant" }));
+      await expect(part).toBeInViewport();
+    }
+    expect(await page.evaluate(() => scrollY)).toBe(before.scroll);
+
+    await page.getByRole("button", { name: "Menu" }).click();
+    const last = page.getByRole("banner").getByRole("link", { name: "Questions" });
+    await last.evaluate((element) => element.scrollIntoView({ block: "nearest", behavior: "instant" }));
+    await expect(last).toBeInViewport({ ratio: 1 });
+  });
+}

@@ -70,10 +70,16 @@ html:has(.home) {
 
   @media (max-width: 53.99rem) and (scripting: enabled) {
     .site { position: relative; z-index: 20; }
-    .site nav.open { position: absolute; top: 100%; left: 0; right: 0; padding: .25rem 1.25rem 1.25rem; background: var(--canvas); border-bottom: 1px solid var(--rule); box-shadow: 0 8px 16px rgb(0 0 0/.18); }
-    /* A message must be seen after the menu is closed: it stays, with its button, at the foot of the window. */
-    .site nav:not(.open):has(.pop.on) { display: block; position: fixed; inset: auto 0 0 0; max-height: 100dvh; overflow: auto; padding: .25rem 1.25rem 1.25rem; background: var(--canvas); border-top: 1px solid var(--control-border); box-shadow: 0 -8px 16px rgb(0 0 0/.18); }
+    .site nav.open, .site nav:not(.open):has(.pop.on) { position: absolute; top: 100%; left: 0; right: 0; padding: .25rem 1.25rem 1.25rem; background: var(--canvas); border-bottom: 1px solid var(--rule); box-shadow: 0 8px 16px rgb(0 0 0/.18); }
+    /* The header's message stays in view with the menu closed too. It hangs from the top, because the bill's answer sticks to the foot. */
+    .site:has(.pop.on) { position: sticky; top: 0; }
+    .site:has(.pop.on) nav { max-height: calc(100dvh - 10rem); overflow: auto; }
+    .site nav:not(.open):has(.pop.on) { display: block; max-height: min(18rem, 40dvh); }
     .site nav:not(.open):has(.pop.on) li:not(.try) { display: none; }
+    /* What is scrolled to must not land behind them. Sections only while the menu is open:
+       a new margin makes the browser move a page that is already at a section. */
+    &:has(nav.open .pop.on) section[id],
+    &:has(.pop.on) .bill .press { scroll-margin-top: calc(6.5rem + min(18rem, 40dvh)); }
   }
 
   @media (min-width: 54rem) {
