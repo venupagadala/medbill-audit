@@ -34,6 +34,18 @@ EOB_UNREADABLE = Event(
     "step", "We could not read your insurance statement. We can still check your bill."
 )
 TRY_LATER = Event("step", "This is taking longer than usual. We will try again in a few minutes.")
+LIMIT_REACHED = (
+    "Your documents need an extra reading step, and we have reached today's limit for it. "
+    "The count starts again at midnight UTC, so please try again tomorrow."
+)
+STILL_BUSY = (
+    "A service that we need to read your documents is not available right now. "
+    "This does not mean that anything is wrong with them. Please try again later."
+)
+MODEL_FAILED = (
+    "A service that we need to read your documents did not work. "
+    "This is a problem on our side, not with your documents. Please try again later."
+)
 READER_KILLED = (
     "Reading this bill was cut short before it finished. The file may be fine, "
     "so please try again later."
@@ -52,7 +64,7 @@ class _Limited:
 
     def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
         if not self.queue.count_model_call(self.daily_limit):
-            raise ProviderError("The daily limit of model calls is reached")
+            raise CaseFailed(LIMIT_REACHED)
         return self.provider.complete(instructions, document, schema)
 
 
@@ -167,6 +179,12 @@ class Worker:
         except CaseFailed as error:
             outcome = "refused"
             queue.fail(job, str(error), outcome)
+        except ProviderError as error:  # Nothing was saved for the document, so a retry asks again.
+            outcome = str(error)  # Holds no bill text.
+            if error.temporary:
+                self._try_later(queue, job, STILL_BUSY, outcome)
+            else:
+                queue.fail(job, MODEL_FAILED, outcome)
         except ReaderKilled:
             outcome = "reader killed"
             self._try_later(queue, job, READER_KILLED, outcome)
@@ -203,6 +221,7 @@ class Worker:
     def _read(self, queue: Queue, job: Job) -> dict[DocumentKind, Reading]:
         """Read each document that an earlier attempt did not."""
         queue.start_reading(job, READING)
+        provider = self._provider and _Limited(self._provider, queue, self._daily_limit)
         documents = {document.kind: document for document in queue.documents(job)}
 
         def save(kind: DocumentKind, reading: Reading) -> None:
@@ -212,7 +231,7 @@ class Worker:
         def read(kind: DocumentKind) -> Reading:
             queue.renew(job)
             try:
-                reading = self._read_document(queue, job, kind, self._load(documents[kind]))
+                reading = pipeline.read_document(kind, self._load(documents[kind]), provider)
             except ReaderKilled:
                 if kind is DocumentKind.bill or job.attempt < MAX_ATTEMPTS:
                     raise
@@ -227,17 +246,6 @@ class Worker:
             return reading
 
         return pipeline.read_all(documents, read, queue.reusable_readings(job, self._model))
-
-    def _read_document(self, queue: Queue, job: Job, kind: DocumentKind, pdf: bytes) -> Reading:
-        """Read without the model when it cannot be used and waiting would not help."""
-        provider = self._provider and _Limited(self._provider, queue, self._daily_limit)
-        try:
-            return pipeline.read_document(kind, pdf, provider)
-        except ProviderError as error:
-            if error.temporary and job.attempt < MAX_ATTEMPTS:
-                raise
-            log.warning("job id=%s reads the %s without the model: %s", job.id, kind, error)
-        return pipeline.read_document(kind, pdf, None)
 
     def _load(self, document: Document) -> bytes:
         path = (self._samples / document.path).resolve()

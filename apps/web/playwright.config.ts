@@ -33,10 +33,14 @@ export default defineConfig({
   webServer: [
     {
       command:
-        "export SAMPLES_DIR=$(mktemp -d) && cp -R ../../data/samples/. $SAMPLES_DIR && " +
-        "rm $SAMPLES_DIR/*/results.json && go run ./cmd/api",
+        'rm -rf "$SAMPLES_DIR" && cp -R ../../data/samples "$SAMPLES_DIR" && ' +
+        'rm "$SAMPLES_DIR"/*/results.json && go run ./cmd/api',
       cwd: "../../services/api",
-      env: { ...API_ENV, PORT: String(API_PORT) },
+      env: {
+        ...API_ENV,
+        PORT: String(API_PORT),
+        SAMPLES_DIR: "../../apps/web/.samples-without-results",
+      },
       url: `http://localhost:${API_PORT}/healthz`,
     },
     {

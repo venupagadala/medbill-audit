@@ -27,8 +27,7 @@ from medbill_ai.audit import RULES_VERSION
 from medbill_ai.pipeline import PIPELINE_VERSION, PROMPT_VERSION, Reading
 
 MAX_ATTEMPTS = 3  # The API's sweep gives up after the same number.
-# Longer than one document can take: a minute to parse it, one for the model and, when the
-# model cannot be used, one to parse it again.
+# Longer than one document can take: a minute to parse it and a minute for the model.
 LEASE = timedelta(minutes=5)
 STATEMENT_TIMEOUT = "10s"
 CONNECT_TIMEOUT_SECONDS = 15
@@ -218,11 +217,18 @@ class Queue:
         }
 
     def reusable_readings(self, job: Job, model: str | None) -> dict[DocumentKind, Reading]:
-        """What this version saved, without a model or with this one."""
+        """What this version read with `model`. Without one, all of it: nothing better is coming."""
         current = self._connection.execute(
-            """SELECT kind FROM app.extractions WHERE case_id = %s AND pipeline_version = %s
-                AND (model_version IS NULL OR (model_version = %s AND prompt_version = %s))""",
-            [job.case_id, PIPELINE_VERSION, model, PROMPT_VERSION],
+            """SELECT kind FROM app.extractions
+            WHERE case_id = %(case)s AND pipeline_version = %(pipeline)s
+                AND (%(model)s::text IS NULL
+                    OR (model_version = %(model)s AND prompt_version = %(prompt)s))""",
+            {
+                "case": job.case_id,
+                "pipeline": PIPELINE_VERSION,
+                "model": model,
+                "prompt": PROMPT_VERSION,
+            },
         ).fetchall()
         kinds = {DocumentKind(kind) for (kind,) in current}
         return {kind: saved for kind, saved in self.readings(job).items() if kind in kinds}

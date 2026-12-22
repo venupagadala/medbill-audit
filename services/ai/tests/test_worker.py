@@ -135,10 +135,10 @@ def test_each_step_tells_the_user_what_happened_without_bill_text(db: Database) 
         assert text not in " ".join(events)
 
 
-def assert_waits_for_the_user(db: Database, case: uuid.UUID, attempts: int = 1) -> None:
-    """The case holds everything that code could read, and asks about the rest."""
-    assert db.state(case) == ("needs_review", "done", attempts)
-    assert db.one("SELECT failure_reason FROM app.cases") is None
+def test_without_a_model_the_unclear_values_wait_for_the_user(db: Database, unsure: Path) -> None:
+    case = db.add_case(unsure)
+    make_worker(db, None, unsure).run_waiting()
+    assert db.state(case) == ("needs_review", "done", 1)
     assert unclear_paths(db, "bill") == {"/bill/lines/0/chargeCents", "/bill/lines/1/chargeCents"}
     assert "/eob/lines/0/patientOwesCents" in unclear_paths(db, "eob")
     assert [line["code"] for line in saved_bill(db)["lines"]] == ["DEMO-301", "DEMO-301"]
@@ -148,12 +148,6 @@ def assert_waits_for_the_user(db: Database, case: uuid.UUID, attempts: int = 1) 
         ("bill", PIPELINE_VERSION, None, None),
         ("eob", PIPELINE_VERSION, None, None),
     ]
-
-
-def test_without_a_model_the_unclear_values_wait_for_the_user(db: Database, unsure: Path) -> None:
-    case = db.add_case(unsure)
-    make_worker(db, None, unsure).run_waiting()
-    assert_waits_for_the_user(db, case)
     assert db.all("SELECT FROM app.model_calls") == []
 
 
@@ -258,35 +252,80 @@ def test_a_temporary_model_error_is_tried_again_later(db: Database, unsure: Path
     assert db.events(case).count(worker.READING.message) == 1
 
 
-def test_a_model_that_stays_busy_leaves_the_values_unclear(db: Database, unsure: Path) -> None:
+def user_retries(db: Database, case: uuid.UUID) -> None:
+    """What the API does when the user asks to try again."""
+    db.run("UPDATE app.cases SET status = 'queued', failure_reason = NULL WHERE id = %s", case)
+    db.run("INSERT INTO app.jobs (case_id, kind) VALUES (%s, 'extract')", case)
+
+
+def assert_failed_and_a_retry_asks_again(
+    db: Database, samples: Path, case: uuid.UUID, reason: str, attempts: int = 1
+) -> None:
+    assert db.state(case) == ("failed", "failed", attempts)
+    assert db.one("SELECT failure_reason FROM app.cases") == db.events(case)[-1] == reason
+    assert versions(db) == []
+    user_retries(db, case)
+    model = ColumnModel()
+    make_worker(db, model, samples).run_waiting()
+    assert model.asked == ["bill", "eob"]
+    assert db.state(case) == ("ready", "done", 1)
+
+
+def test_a_model_that_stays_busy_fails_the_third_attempt(db: Database, unsure: Path) -> None:
     case, model = db.add_case(unsure), ColumnModel(*[BUSY] * 9)
     for _ in range(3):
         make_worker(db, model, unsure).run_waiting()
         db.skip_delay()
-    assert_waits_for_the_user(db, case, attempts=3)
-    assert model.asked == ["bill", "bill", "bill", "eob"]
+    assert model.asked == ["bill"] * 3
+    assert_failed_and_a_retry_asks_again(db, unsure, case, worker.STILL_BUSY, attempts=3)
 
 
-def test_a_permanent_model_error_leaves_the_values_unclear(
+def test_a_permanent_model_error_fails_at_once(
     db: Database, unsure: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    refused = ProviderError("Gemini returned HTTP 400")
-    case, model = db.add_case(unsure), ColumnModel(refused, refused)
+    caplog.set_level(logging.INFO)
+    case, model = db.add_case(unsure), ColumnModel(ProviderError("Gemini returned HTTP 400"))
     make_worker(db, model, unsure).run_waiting()
-    assert_waits_for_the_user(db, case)
-    assert model.asked == ["bill", "eob"]
-    assert "reads the bill without the model: Gemini returned HTTP 400" in caplog.text
+    assert model.asked == ["bill"]
+    assert "outcome=Gemini returned HTTP 400" in caplog.text
+    assert_failed_and_a_retry_asks_again(db, unsure, case, worker.MODEL_FAILED)
 
 
-def test_only_the_document_that_the_model_failed_on_stays_unclear(
-    db: Database, unsure: Path
-) -> None:
+def test_the_daily_limit_fails_the_case_until_the_next_day(db: Database, unsure: Path) -> None:
+    case, model = db.add_case(unsure), ColumnModel()
+    db.run("INSERT INTO app.model_calls VALUES ((now() AT TIME ZONE 'UTC')::date, 5)")
+    make_worker(db, model, unsure, limit=5).run_waiting()
+    assert model.asked == [] and db.one("SELECT calls FROM app.model_calls") == 5
+    db.run("UPDATE app.model_calls SET day = day - 1")
+    assert_failed_and_a_retry_asks_again(db, unsure, case, worker.LIMIT_REACHED)
+
+
+def test_the_daily_limit_does_not_stop_a_bill_that_needs_no_model(db: Database) -> None:
+    case = db.add_case()
+    db.run("INSERT INTO app.model_calls VALUES ((now() AT TIME ZONE 'UTC')::date, 5)")
+    make_worker(db, ColumnModel(), limit=5).run_waiting()
+    assert db.state(case) == ("ready", "done", 1)
+
+
+@pytest.mark.parametrize("limit", [LIMIT, 1], ids=["permanent error", "daily limit"])
+def test_a_failure_on_the_statement_keeps_the_bill(db: Database, unsure: Path, limit: int) -> None:
     case = db.add_case(unsure)
     model = FailingAtTheStatement(ProviderError("Gemini returned HTTP 400"))
-    make_worker(db, model, unsure).run_waiting()
-    assert db.state(case) == ("needs_review", "done", 1)
-    assert unclear_paths(db, "bill") == set() != unclear_paths(db, "eob")
-    assert [model_version for _, _, model_version, _ in versions(db)] == ["fake-model", None]
+    make_worker(db, model, unsure, limit).run_waiting()
+    assert db.state(case) == ("failed", "failed", 1)
+    assert versions(db) == [("bill", PIPELINE_VERSION, "fake-model", PROMPT_VERSION)]
+    user_retries(db, case)
+    later = ColumnModel()
+    make_worker(db, later, unsure).run_waiting()
+    assert later.asked == ["eob"]
+    assert db.state(case) == ("ready", "done", 1)
+
+
+@pytest.mark.parametrize("reason", [worker.LIMIT_REACHED, worker.STILL_BUSY, worker.MODEL_FAILED])
+def test_a_reason_says_when_to_try_again_without_technical_detail(reason: str) -> None:
+    assert "Please try again" in reason or "please try again tomorrow" in reason
+    for word in ("Gemini", "model", "HTTP", "API", "key", "provider", "error"):
+        assert word.lower() not in reason.lower()
 
 
 def test_a_later_attempt_does_not_read_the_bill_again(db: Database, unsure: Path) -> None:
@@ -311,31 +350,35 @@ def test_a_reading_by_another_version_is_not_reused(db: Database, unsure: Path) 
         assert db.state(case) == ("ready", "done", 1)
 
 
-@pytest.mark.parametrize(("version", "read"), [(PIPELINE_VERSION, 0), ("old", 1)])
-def test_a_reading_without_a_model_is_reused_by_the_same_version(
-    db: Database, monkeypatch: pytest.MonkeyPatch, version: str, read: int
-) -> None:
-    db.add_case()
-    make_worker(db).run_waiting()
-    db.run("UPDATE app.extractions SET pipeline_version = %s WHERE kind = 'bill'", version)
+def run_again(db: Database, model: ColumnModel | None, samples: Path) -> None:
     db.run("UPDATE app.jobs SET status = 'queued', attempts = 0")
-    parsed: list[bytes] = []
-
-    def prepare(pdf: bytes) -> Any:
-        parsed.append(pdf)
-        return prepared(pdf)
-
-    monkeypatch.setattr(extract, "prepare_pdf", prepare)
-    make_worker(db, ColumnModel()).run_waiting()
-    assert len(parsed) == read
+    make_worker(db, model, samples).run_waiting()
 
 
-def test_the_daily_limit_leaves_the_values_unclear(db: Database, unsure: Path) -> None:
-    case, model = db.add_case(unsure), ColumnModel()
-    db.run("INSERT INTO app.model_calls VALUES ((now() AT TIME ZONE 'UTC')::date, 5)")
-    make_worker(db, model, unsure, limit=5).run_waiting()
-    assert_waits_for_the_user(db, case)
-    assert model.asked == [] and db.one("SELECT calls FROM app.model_calls") == 5
+def test_a_reading_without_a_model_is_replaced_once_one_is_set(db: Database, unsure: Path) -> None:
+    case = db.add_case(unsure)
+    make_worker(db, None, unsure).run_waiting()
+    assert db.state(case)[0] == "needs_review"
+    model = ColumnModel()
+    run_again(db, model, unsure)
+    assert model.asked == ["bill", "eob"]
+    assert db.state(case)[0] == "ready"
+
+
+def test_without_a_model_any_reading_by_the_same_pipeline_is_reused(
+    db: Database, unsure: Path
+) -> None:
+    case = db.add_case(unsure)
+    make_worker(db, ColumnModel(), unsure).run_waiting()
+    db.run("UPDATE app.extractions SET prompt_version = 'old'")
+    run_again(db, None, unsure)
+    assert db.state(case)[0] == "ready"
+    assert [model for _, _, model, _ in versions(db)] == ["fake-model", "fake-model"]
+
+    db.run("UPDATE app.extractions SET pipeline_version = 'old'")
+    run_again(db, None, unsure)
+    assert db.state(case)[0] == "needs_review"
+    assert [model for _, _, model, _ in versions(db)] == [None, None]
 
 
 def test_an_unexpected_error_is_retried_and_leaks_nothing(
@@ -540,9 +583,7 @@ def test_a_retry_by_the_user_tells_each_step_again(
     with monkeypatch.context() as patch:
         patch.setattr(pipeline, "read_document", refuse)
         make_worker(db).run_waiting()
-    # What the API does when the user asks to try again.
-    db.run("UPDATE app.cases SET status = 'queued', failure_reason = NULL")
-    db.run("INSERT INTO app.jobs (case_id, kind) VALUES (%s, 'extract')", case)
+    user_retries(db, case)
     make_worker(db).run_waiting()
     events = db.events(case)
     assert events[:3] == [worker.READING.message, "No table.", worker.READING.message]
@@ -597,7 +638,7 @@ CRASHES: dict[
 ] = {
     "extract": (add_unsure, ColumnModel, "ready"),
     "no model": (add_unsure, lambda: None, "needs_review"),
-    "model error": (add_unsure, lambda: ColumnModel(*[REFUSED] * 4), "needs_review"),
+    "model error": (add_unsure, lambda: ColumnModel(*[REFUSED] * 4), "failed"),
     "check": (add_confirmed, lambda: None, "ready"),
 }
 

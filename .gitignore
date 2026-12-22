@@ -14,6 +14,7 @@ __pycache__/
 coverage/
 test-results/
 playwright-report/
+/apps/web/.samples-without-results/
 
 # Never commit real documents or model weights
 /private/

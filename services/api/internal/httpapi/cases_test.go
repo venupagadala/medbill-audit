@@ -517,6 +517,25 @@ func TestRetryQueuesTheStepThatFailed(t *testing.T) {
 	}
 }
 
+func TestRetryAfterAFailedCheckKeepsWhatTheUserConfirmed(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	caseID := a.job(token, "failed", "done", 1, nil)
+	a.exec(`INSERT INTO app.jobs (case_id, kind, status, attempts, created_at)
+		VALUES ($1, 'check', 'failed', 3, now() + interval '1 second')`, caseID)
+	a.exec(`INSERT INTO app.extractions (case_id, kind, data, pipeline_version) VALUES ($1, 'bill', $2, '1')`,
+		caseID, billJSON)
+
+	a.expect(http.StatusAccepted, "POST", "/v1/cases/"+caseID+"/retry", token, "", nil)
+	if a.count(`app.jobs WHERE case_id = $1 AND kind = 'check' AND status = 'queued'`, caseID) != 1 ||
+		a.count(`app.jobs WHERE case_id = $1 AND status = 'queued'`, caseID) != 1 {
+		t.Fatal("want only the check queued again")
+	}
+	if a.count(`app.extractions WHERE case_id = $1 AND data = $2::jsonb AND unclear_fields = '[]'`, caseID, billJSON) != 1 {
+		t.Fatal("the confirmed values changed")
+	}
+}
+
 func TestOnlyAFailedCaseCanBeRetried(t *testing.T) {
 	a := newAPI(t)
 	token := a.session()
