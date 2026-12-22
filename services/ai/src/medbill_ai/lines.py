@@ -119,9 +119,11 @@ def creditable_cents(charge: BillLine, credits: Reversals, unread: dict[str, set
 
     total = 0
     for credit in credits.unapplied.values():
-        # Where no code is printed, as on a discount, the description says what it is for.
+        # Where no code is printed, as on a discount, the description says what it is for,
+        # unless the amount is exactly the charge: it may then be a reversal worded otherwise.
         uncoded = credit.code is None and "code" not in unread.get(credit.id, set())
-        names = ["code", "serviceDate", *(["description"] if uncoded else [])]
+        described = uncoded and -(credit.chargeCents or 0) != charge.chargeCents
+        names = ["code", "serviceDate", *(["description"] if described else [])]
         if not any(differ(credit, name) for name in names):
             total -= credit.chargeCents or 0
     return total

@@ -186,3 +186,18 @@ def test_a_credit_with_an_unread_code_is_not_narrowed_by_its_description() -> No
 def test_an_unread_amount_is_not_taken_as_a_credit() -> None:
     status, flagged, _ = judged(line(1), credit(), unclear=unread("/bill/lines/1/chargeCents"))
     assert (status, flagged) == ("partial", ["bill-1"])
+
+
+@pytest.mark.parametrize(
+    "description", ["Reversal of charge", "Self-pay discount"], ids=["reversal", "discount"]
+)
+def test_an_uncoded_credit_for_exactly_the_charge_holds_it_back_whatever_its_wording(
+    description: str,
+) -> None:
+    status, flagged, reason = judged(line(1), credit(code=None, description=description))
+    assert (status, flagged) == ("partial", []) and reason and UNAPPLIED in reason
+
+
+def test_an_exact_uncoded_credit_of_another_day_holds_back_nothing() -> None:
+    other = credit(code=None, description="Reversal of charge", serviceDate="2026-10-15")
+    assert judged(line(1), other)[1] == ["bill-1"]

@@ -146,3 +146,11 @@ def test_only_a_charge_total_that_was_read_shows_a_line_may_be_missing(value: st
     unclear = [UnclearField(path="/bill/totals/chargesCents", value=value, reason="x")]
     run, _ = check_duplicates([line(1)], unclear)
     assert run.status == ("partial" if value else "completed")
+
+
+def test_a_reworded_credit_for_exactly_the_charge_leaves_a_duplicate_unsure() -> None:
+    credit = line(3, code=None, description="Reversal of charge", chargeCents=-14000)
+    run, findings = check_duplicates([line(1), line(2), credit])
+    assert run.status == "partial"
+    assert [f.confidence for f in findings] == ["low"]
+    assert "A credit that could not be matched" in findings[0].explanation

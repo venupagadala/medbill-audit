@@ -30,7 +30,13 @@ from medbill_ai.lines import (
 Service = tuple[date, int, str | None]  # Date, amount billed and description.
 
 
-_PROVIDERS = {"/bill/provider", "/eob/provider"}
+# Unread, these leave room for another provider or a misread bill.
+_DOUBTFUL = {
+    "/bill/provider",
+    "/eob/provider",
+    "/bill/totals/chargesCents",
+    "/bill/totals/adjustmentsCents",
+}
 _OTHER_AMOUNTS = {"allowedCents", "planPaidCents", "patientOwesCents"}
 COMPANY_ENDINGS = {"inc", "incorporated", "llc", "ltd", "corp", "pllc"}
 
@@ -157,7 +163,7 @@ def check_eob(
     elif (
         doubted
         or other_provider
-        or paths & _PROVIDERS  # An unread name may be a different one.
+        or paths & _DOUBTFUL
         or _shared([s for s in charged if s[2]], covered, 3) < paired
     ):
         confidence = Confidence.medium

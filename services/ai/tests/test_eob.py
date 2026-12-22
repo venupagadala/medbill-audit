@@ -240,3 +240,9 @@ def test_an_amount_that_is_not_printed_does_not_lower_the_confidence() -> None:
 def test_an_unread_provider_name_is_never_high_confidence(path: str) -> None:
     result = judged(bill(line(1)), eob(eob_line(1)), unread(path))
     assert result == ("completed", [("medium", 2000)])
+
+
+@pytest.mark.parametrize("name", ["chargesCents", "adjustmentsCents"])
+def test_an_unread_bill_total_is_never_high_confidence(name: str) -> None:
+    result = judged(bill(line(1)), eob(eob_line(1)), unread(f"/bill/totals/{name}"))
+    assert result == ("completed", [("medium", 2000)])

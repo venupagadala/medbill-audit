@@ -207,3 +207,11 @@ def test_without_a_main_charge_nothing_is_said_to_be_held_back() -> None:
 
 def test_a_bill_of_only_an_unmatched_credit_is_not_checked() -> None:
     assert judged([line(1, chargeCents=-900)]) == ("not_run", [])
+
+
+@pytest.mark.parametrize("cents", [900, 14000], ids=["included", "main"])
+def test_an_uncoded_credit_for_exactly_one_charge_of_a_pair_holds_the_conflict(
+    cents: int,
+) -> None:
+    lines = with_credit(code=None, description="Reversal of charge", chargeCents=-cents)
+    assert judged(lines) == ("partial", [])
