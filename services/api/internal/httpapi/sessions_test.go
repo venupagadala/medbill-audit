@@ -19,6 +19,7 @@ var caseRoutes = []struct{ name, method, suffix, body string }{
 	{"getCase", "GET", "", ""},
 	{"updateCase", "PATCH", "", `{"deadline":"2027-01-31"}`},
 	{"deleteCase", "DELETE", "", ""},
+	{"retryCase", "POST", "/retry", ""},
 	{"listCaseEvents", "GET", "/events", ""},
 	{"getDocument", "GET", "/documents/bill", ""},
 }

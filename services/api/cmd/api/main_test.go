@@ -208,6 +208,15 @@ func TestRunningServiceFromSessionToDeletedCase(t *testing.T) {
 	_ = listener.Close()
 	env := validEnv()
 	env["DATABASE_URL"], env["AI_URL"] = databaseURL, ai.URL
+	// Without results saved in advance, a case needs the AI service.
+	samples := t.TempDir()
+	if err := os.CopyFS(samples, os.DirFS(env["SAMPLES_DIR"])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(samples, "er-001", "results.json")); err != nil {
+		t.Fatal(err)
+	}
+	env["SAMPLES_DIR"] = samples
 	_, env["PORT"], _ = net.SplitHostPort(address)
 
 	var logs bytes.Buffer

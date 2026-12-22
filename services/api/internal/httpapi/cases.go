@@ -24,6 +24,8 @@ const (
 	maxChangesPerDay   = 200
 	defaultPageSize    = 20
 	maxPageSize        = 100
+
+	processedInAdvance = "This sample was read and checked in advance, so you do not have to wait."
 )
 
 // The statuses a user may set, each with the statuses it may follow
@@ -66,7 +68,7 @@ func (s *Server) beginChange(w http.ResponseWriter, r *http.Request, operation s
 	err = tx.QueryRow(ctx, `SELECT id FROM app.sessions WHERE id = $1 FOR NO KEY UPDATE`, session).Scan(&session)
 	if err == nil {
 		err = tx.QueryRow(ctx, `SELECT count(*) FROM app.audit_log WHERE session_id = $1
-			AND action IN ('case.created', 'case.updated', 'case.deleted')
+			AND action IN ('case.created', 'case.updated', 'case.retried', 'case.deleted')
 			AND created_at > now() - interval '24 hours'`, session).Scan(&changes)
 	}
 	switch {
@@ -123,7 +125,12 @@ func (s *Server) CreateCase(w http.ResponseWriter, r *http.Request) {
 		batch.Queue(`INSERT INTO app.documents (case_id, kind, storage_path, content_sha256, page_count)
 			VALUES ($1, $2, $3, $4, $5)`, created.Id, doc.kind, doc.path, doc.sha256, doc.pages)
 	}
-	batch.Queue(`INSERT INTO app.jobs (case_id, kind) VALUES ($1, 'extract')`, created.Id)
+	if sample.results == nil {
+		batch.Queue(`INSERT INTO app.jobs (case_id, kind) VALUES ($1, 'extract')`, created.Id)
+	} else {
+		queueResults(batch, created.Id, sample.results)
+		created.Status = sample.results.Status
+	}
 	batch.Queue(`INSERT INTO app.audit_log (session_id, case_id, action) VALUES ($1, $2, 'case.created')`,
 		session, created.Id)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -134,8 +141,27 @@ func (s *Server) CreateCase(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "create case", err)
 		return
 	}
-	s.Waker.Wake()
+	if sample.results == nil {
+		s.Waker.Wake()
+	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+// queueResults saves a sample's results as if a job had just produced them.
+func queueResults(batch *pgx.Batch, caseID contract.CaseId, saved *results) {
+	for _, e := range saved.Extractions {
+		batch.Queue(`INSERT INTO app.extractions
+			(case_id, kind, data, unclear_fields, pipeline_version, model_version, prompt_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			caseID, e.Kind, e.Data, e.UnclearFields, saved.PipelineVersion, saved.ModelVersion, saved.PromptVersion)
+	}
+	if saved.Audit != nil {
+		batch.Queue(`INSERT INTO app.audits (case_id, data, rules_version) VALUES ($1, $2, $3)`,
+			caseID, saved.Audit, saved.RulesVersion)
+	}
+	batch.Queue(`UPDATE app.cases SET status = $2 WHERE id = $1`, caseID, saved.Status)
+	batch.Queue(`INSERT INTO app.case_events (case_id, type, message) VALUES ($1, 'status', $2)`,
+		caseID, processedInAdvance)
 }
 
 func (s *Server) ListCases(w http.ResponseWriter, r *http.Request, params contract.ListCasesParams) {
@@ -293,6 +319,50 @@ func (s *Server) writeUpdateRefused(w http.ResponseWriter, r *http.Request, tx p
 	default:
 		writeError(w, http.StatusConflict, "status_change_not_allowed", "The case cannot move to that status.")
 	}
+}
+
+// RetryCase queues a failed case again. It repeats the step that failed, so that
+// values the user already confirmed are not read from the document again.
+func (s *Server) RetryCase(w http.ResponseWriter, r *http.Request, caseID contract.CaseId) {
+	ctx := r.Context()
+	tx, ok := s.beginChange(w, r, "retry case")
+	if !ok {
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Locked, so that the status holds until the change is saved.
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM app.cases WHERE id = $1 AND session_id = $2 FOR NO KEY UPDATE`,
+		caseID, sessionID(r)).Scan(&status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeCaseNotFound(w)
+		return
+	case err != nil:
+		s.fail(w, "retry case", err)
+		return
+	case status != "failed":
+		writeError(w, http.StatusConflict, "status_change_not_allowed", "Only a case that failed can be tried again.")
+		return
+	}
+	queued, err := scanCase(tx.QueryRow(ctx, `WITH job AS (
+			INSERT INTO app.jobs (case_id, kind) SELECT case_id, kind FROM app.jobs
+			WHERE case_id = $1 AND kind IN ('extract', 'check') ORDER BY created_at DESC LIMIT 1
+		), logged AS (
+			INSERT INTO app.audit_log (session_id, case_id, action) VALUES ($2, $1, 'case.retried')
+		)
+		UPDATE app.cases SET status = 'queued', failure_reason = NULL, updated_at = now()
+		WHERE id = $1 RETURNING `+caseColumns, caseID, sessionID(r)))
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		s.fail(w, "retry case", err)
+		return
+	}
+	s.Waker.Wake()
+	writeJSON(w, http.StatusAccepted, queued)
 }
 
 func (s *Server) DeleteCase(w http.ResponseWriter, r *http.Request, caseID contract.CaseId) {
