@@ -54,14 +54,11 @@ def test_a_table_line_and_a_total_are_masked_as_a_second_layer() -> None:
         ),
         (300, 300, "Balance for Jane"),
         (450, 300, "$230.00"),
-        (40, 318, "Amount due from Quentin"),
-        (450, 318, "$230.00"),
     ]
     text = sent(page)
-    for secret in ("Jane", "Testperson", "5521", "2019", "Quentin"):
+    for secret in ("Jane", "Testperson", "5521", "2019", "230.00"):
         assert secret not in text
     assert "[NAME]" in text and "[ID]" in text and "[DOB]" in text
-    assert "Amount due from [NAME]" in flat(text) and "$230.00" in text
 
 
 @pytest.mark.parametrize(
@@ -91,12 +88,6 @@ def test_a_header_line_with_a_date_and_an_amount_is_not_a_row() -> None:
     assert "Testperson" not in sent(stub + charges(ITEM))
 
 
-@pytest.mark.parametrize("amount", ["727.96 USD", "less 4.37", "minus USD 12.00"])
-def test_a_total_keeps_its_label_when_its_amount_holds_letters(amount: str) -> None:
-    page = charges(ITEM) + [(300, 260, "Deducted for the plan"), (450, 260, amount)]
-    assert f"Deducted for the plan {amount}" in flat(sent(page))
-
-
 TWO_CHARGES = charges((*ITEM[:4], "140.00"), (*ITEM[:4], "60.00"))
 
 
@@ -105,20 +96,6 @@ def block(*totals: tuple[str, str], top: float = 280) -> list[Text]:
     for index, (label, amount) in enumerate(totals):
         page += [(300, top + 18 * index, label), (450, top + 18 * index, amount)]
     return page
-
-
-def test_totals_are_known_by_the_sum_of_the_charges_whatever_they_are_called() -> None:
-    page = TWO_CHARGES + block(("Tally", "200.00"), ("Waived", "150.00"), ("Yours", "50.00"))
-    result = prepared(page)
-    assert result.text and len(result.rows) == 2
-    text = flat(result.text.numbered())
-    for line in ("Tally 200.00", "Waived 150.00", "Yours 50.00"):
-        assert line in text
-
-
-def test_labelled_amounts_that_do_not_fit_the_sums_are_withheld() -> None:
-    text = sent(TWO_CHARGES + block(("Tally", "999.00"), ("Yours", "50.00")))
-    assert "Tally" not in text and "Yours" not in text
 
 
 @pytest.mark.parametrize(
@@ -151,30 +128,6 @@ def test_a_dated_line_far_below_the_table_is_not_a_row() -> None:
 def test_text_between_rows_that_is_not_part_of_the_table_is_withheld(between: list[Text]) -> None:
     page = charges(ITEM) + between + cells(236, *ITEM)
     assert "Testperson" not in sent(page)
-
-
-def test_an_account_balance_is_a_total_not_a_header() -> None:
-    assert "$7.00" in sent(charges(ITEM) + rows("Account balance: $7.00"))
-
-
-def test_headings_sections_and_dates_are_sent() -> None:
-    page = [
-        *rows("Riverbend Clinic"),
-        *cells(100, "Date", "Code", "Description", "Qty", "Amount"),
-        (40, 118, "Radiology"),
-        (40, 136, "Oct 14, 2026"),
-        *cells(154, "", "DEMO-301", "Chest image", "1", "140.00"),
-        (220, 164, "both sides"),
-        *cells(182, "", "DEMO-302", "Chest image", "1", "90.00"),
-        (40, 200, "Subtotal, Radiology: $230.00"),
-    ]
-    result = prepared(page)
-    assert result.text
-    text = flat(result.text.numbered())
-    for part in ("Description Qty Amount", "Radiology", "Oct 14, 2026", "both sides"):
-        assert part in text
-    assert "Riverbend" not in text
-    assert len(result.rows) == 2 and result.date_heading(min(result.rows))
 
 
 @pytest.mark.parametrize(
@@ -225,9 +178,9 @@ def test_table_text_cannot_be_made_by_hand() -> None:
         ("Visit number: QX-5521", "QX-5521"),
         ("A/C: QX-5521", "QX-5521"),
         ("Please quote: QX-5521", "QX-5521"),
-        ("Invoice no. QX-5521", "QX-5521"),
-        ("Case: QX-5521", "QX-5521"),
-        ("Case number QX-7730", "QX-7730"),
+        ("Invoice no. QX-5521", None),
+        ("Statement number: QX-5521", None),
+        ("Account: see reverse   Reference: QX-7730", None),
         ("Account: QX-5521   Account: QX-9999", None),
         ("Ledger QX-5521", None),
     ],
@@ -264,9 +217,3 @@ def test_organisation_names_are_read_locally() -> None:
     assert header.plan == "Northern Mutual Benefits"
     two = rows("Riverbend Clinic", "Lakeside Clinic") + charges(ITEM)
     assert prepared(two).header.provider is None
-
-
-def test_a_name_on_a_subtotal_line_without_an_amount_is_masked() -> None:
-    page = charges(ITEM) + [(40, 227, "Subtotal for Testperson")] + cells(236, *ITEM)
-    text = flat(sent(page))
-    assert "Subtotal for [NAME]" in text

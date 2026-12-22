@@ -1,10 +1,10 @@
 """The model behind a small interface, and its Gemini implementation.
 
-A provider accepts `TableText` only, which holds the charge table and totals with
+A provider accepts `TableText` only, which holds the charge cells with
 personal details removed. Anything else is a type error here and a runtime error
 below.
 
-The Gemini call has not been tested against the live service.
+No automated test calls the live service.
 """
 
 import http.client

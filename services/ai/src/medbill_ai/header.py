@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from medbill_ai.layout import Rows, labelled
+from medbill_ai.pdf import UNREADABLE
 from medbill_ai.values import DATE, dates
 
 _END = r"(?![\w-])[ \t]*[:#]?"
@@ -25,8 +26,8 @@ def _labels(**groups: str) -> re.Pattern[str]:
 # `first` names the value outright; `second` is used only when there is no `first`.
 _ACCOUNT = _labels(
     first=rf"(?:account|acct\.?|a/c){_NUMBER}?",
-    second=rf"(?:visit|encounter|invoice|file|reference|statement|bill|case){_NUMBER}"
-    r"|(?:visit|encounter|invoice|file|reference|case)(?=[ \t]*[:#])|reference|please quote",
+    second=rf"(?:visit|encounter|reference){_NUMBER}"
+    r"|(?:visit|encounter|reference)(?=[ \t]*[:#])|reference|please quote",
 )
 _CLAIM = _labels(first=rf"claim{_NUMBER}?", second=rf"(?:determination|reference){_NUMBER}?")
 _STATEMENT_DATE = _labels(
@@ -37,6 +38,9 @@ _STATEMENT_DATE = _labels(
 _PROVIDER = _labels(first=r"provider[ \t]*:|facility[ \t]*:|billed by")
 _PLAN = _labels(first=r"(?:health |insurance )?plan(?: name)?[ \t]*:|insurer[ \t]*:")
 
+_NOT_PROVIDER = re.compile(
+    r"plan|mutual|assurance|insur|benefits|record|department|office|billing", re.IGNORECASE
+)
 _PROVIDER_WORDS = re.compile(r"hospital|medical|clinic|health|center|centre", re.IGNORECASE)
 _PLAN_WORDS = re.compile(r"plan|mutual|assurance|insurance|insurer|benefits", re.IGNORECASE)
 _TITLE_WORDS = re.compile(
@@ -71,19 +75,26 @@ def _one[T](values: Iterable[T]) -> T | None:
 def _read[T](
     rows: Rows, labels: re.Pattern[str], parse: Callable[[str], T | None]
 ) -> tuple[T | None, list[T]]:
-    """The single value under the strongest label that has one, and all values seen."""
+    """The single value under the strongest label that has one, and all values seen.
+
+    When a `first` label is printed and its value cannot be read, a weaker label is
+    not used instead of it.
+    """
     seen: dict[tuple[str, bool], list[T]] = {}
     for kind, value, inline in labelled(rows, labels):
         if (parsed := parse(value)) is not None:
             seen.setdefault((kind, inline), []).append(parsed)
     order = (("first", True), ("first", False), ("second", True), ("second", False))
+    named = any(kind == "first" for kind, _, _ in labelled(rows, labels))
     best = next((seen[key] for key in order if key in seen), [])
+    if named and not any(kind == "first" for kind, _ in seen):
+        best = []
     return _one(best), [value for values in seen.values() for value in values]
 
 
 def _name(value: str) -> str | None:
     plain = 0 < len(value.split()) <= NAME_WORDS and not any(
-        c.isdigit() or c in "$:" for c in value
+        c.isdigit() or c in f"$:{UNREADABLE}" for c in value
     )
     return value if plain else None
 
@@ -93,7 +104,12 @@ def _proper(text: str) -> bool:
     return sum(word[0].isupper() for word in text.split()) >= 2
 
 
-def _organisation(rows: Rows, labels: re.Pattern[str], words: re.Pattern[str]) -> str | None:
+def _organisation(
+    rows: Rows,
+    labels: re.Pattern[str],
+    words: re.Pattern[str],
+    unlike: re.Pattern[str] | None = None,
+) -> str | None:
     """After its label, or else the only cell on the page that reads like one."""
     value, seen = _read(rows, labels, _name)
     if seen:
@@ -105,6 +121,7 @@ def _organisation(rows: Rows, labels: re.Pattern[str], words: re.Pattern[str]) -
         if _name(cell.text)
         and words.search(cell.text)
         and not _TITLE_WORDS.search(cell.text)
+        and not (unlike and unlike.search(cell.text))
         and _proper(cell.text)
     )
 
@@ -117,7 +134,7 @@ def read_header(rows: Rows, *, month_first: bool) -> tuple[Header, list[str]]:
         rows, _STATEMENT_DATE, lambda value: _one(dates(value, month_first=month_first))
     )
     header = Header(
-        provider=_organisation(rows, _PROVIDER, _PROVIDER_WORDS),
+        provider=_organisation(rows, _PROVIDER, _PROVIDER_WORDS, _NOT_PROVIDER),
         plan=_organisation(rows, _PLAN, _PLAN_WORDS),
         account=account,
         claim=claim,

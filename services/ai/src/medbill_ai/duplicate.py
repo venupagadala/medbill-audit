@@ -105,7 +105,10 @@ def check_duplicates(
         for path in paths
         if (match := _UNCLEAR_LINE.fullmatch(path)) and int(match[1]) < len(lines)
     }
-    omitted = any(path.startswith("/bill/lines/-") for path in paths)
+    # A charge total that the lines do not add up to means a line may be missing.
+    omitted = any(path.startswith("/bill/lines/-") for path in paths) or any(
+        field.path == "/bill/totals/chargesCents" and field.value for field in unclear or []
+    )
     keyed = [(key, line) for line in lines if line.id not in unread and (key := _key(line))]
     if not keyed:
         run = CheckRun(

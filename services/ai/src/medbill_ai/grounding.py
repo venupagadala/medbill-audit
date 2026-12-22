@@ -4,7 +4,6 @@ Each function returns the parsed value, or None when the value is malformed or
 not in the cited text.
 """
 
-import re
 from datetime import date
 
 from medbill_ai.values import MONEY, cents_of, clock, dates, times, tokens
@@ -38,13 +37,10 @@ def time(value: str, cited: str) -> str | None:
     return wanted if wanted and wanted in times(cited) else None
 
 
-def phrase(value: str, cited: str) -> str | None:
-    """A run of whole words, ignoring case and spacing."""
+def whole(value: str, cited: str) -> str | None:
+    """All of the cell, ignoring case and spacing. A shortened value is refused."""
     wanted = " ".join(value.split())
-    haystack = " ".join(cited.split())
-    if wanted and re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", haystack, re.IGNORECASE):
-        return wanted
-    return None
+    return wanted if wanted and wanted.casefold() == " ".join(cited.split()).casefold() else None
 
 
 def token(value: str, cited: str) -> str | None:

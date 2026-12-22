@@ -3,8 +3,8 @@
 Files are handled in a child process, so that a slow or memory-hungry one can be
 stopped, and so that the parser's own warnings never reach our logs.
 
-Known limit: text covered by a shape or a picture painted over it is still read,
-so a hidden line inside a charge table would be sent.
+Known limits: text covered by a shape or a picture painted over it, or cut off by a
+clipping path, is still read, so a hidden line inside a charge table would be sent.
 """
 
 import io
@@ -12,6 +12,7 @@ import json
 import resource
 import subprocess  # noqa: S404
 import sys
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -26,7 +27,11 @@ MAX_CHILD_MEMORY = 384 * 1024 * 1024
 SAME_LINE_POINTS = 3
 MIN_TEXT_POINTS = 4  # Smaller print cannot be read.
 MIN_ALPHA = 26  # Of 255: about a tenth.
+NEAR_WHITE = 0.92  # Text this light cannot be read on a white page.
 _INVISIBLE_MODES = (3, 7)  # PDF text render modes that paint nothing.
+
+# Stands for a character that a font maps to a control code or half of a surrogate pair.
+UNREADABLE = "\ufffd"
 
 MESSAGES = {
     "file_too_large": "The file is larger than 5 MB.",
@@ -137,8 +142,8 @@ def _hidden_origins(document: Any, number: int) -> set[tuple[int, int]]:
 def _is_white(colour: object) -> bool:
     values = colour if isinstance(colour, (tuple, list)) else (colour,)
     if len(values) == 4:  # CMYK
-        return all(v == 0 for v in values)
-    return bool(values) and all(v == 1 for v in values)
+        return all(v <= 1 - NEAR_WHITE for v in values)
+    return bool(values) and all(isinstance(v, (int, float)) and v >= NEAR_WHITE for v in values)
 
 
 def _visible(page: Any, hidden: set[tuple[int, int]]) -> Callable[[dict[str, Any]], bool]:
@@ -162,6 +167,11 @@ def _visible(page: Any, hidden: set[tuple[int, int]]) -> Callable[[dict[str, Any
         )
 
     return visible
+
+
+def _clean(text: str) -> str:
+    """Text that can be stored: a database refuses U+0000, and JSON a lone surrogate."""
+    return "".join(UNREADABLE if unicodedata.category(c) in ("Cc", "Cs") else c for c in text)
 
 
 def _group(page: int, words: list[Word]) -> list[tuple[int, list[Word]]]:
@@ -191,7 +201,7 @@ def parse(data: bytes) -> list[Line]:
         for number, page in enumerate(document.pages, start=1):
             shown = page.filter(_visible(page, _hidden_origins(layers, number - 1)))
             words = [
-                Word(w["text"], w["x0"], w["top"], w["x1"], w["bottom"])
+                Word(_clean(w["text"]), w["x0"], w["top"], w["x1"], w["bottom"])
                 for w in shown.extract_words()
             ]
             words_seen += len(words)
