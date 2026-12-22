@@ -73,6 +73,7 @@ All of these are required:
 2. A model provider agreement covering training, retention and health data
 3. A security review, a deletion process and an incident plan
 4. Licences for the billing codes
+5. A fix or an accepted decision for each [known limit](07-security.md#known-limits) of reading documents
 
 ## Deadlines shown to users
 

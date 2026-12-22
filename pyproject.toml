@@ -18,7 +18,7 @@ strict = true
 python_version = "3.13"
 
 [[tool.mypy.overrides]]
-module = ["reportlab.*", "pdfplumber.*"]
+module = ["reportlab.*", "pdfplumber.*", "pypdfium2.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
