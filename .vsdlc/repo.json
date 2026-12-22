@@ -8,5 +8,9 @@
   "verify": "make verify",
   "e2e": "cd apps/web && pnpm e2e",
   "autonomy": "L2",
-  "attribution": true
+  "attribution": true,
+  "require": [
+    "qa",
+    "ux"
+  ]
 }
