@@ -41,11 +41,35 @@ test.describe("the content security policy", () => {
     expect(outcome.attacked).toBeUndefined();
     expect(outcome.blocked.sort()).toEqual(["connect-src", "script-src-elem", "script-src-elem"]);
   });
+
+  test("keeps the PDF worker from connecting anywhere", async ({ page, openCase }) => {
+    await page.context().route(`${OTHER_SITE}/**`, (route) =>
+      route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, body: "reached" }),
+    );
+    await openCase();
+    await expect(documentPage(page, "Hospital bill")).toContainText("Medical supplies");
+    const worker = page.workers().find((worker) => worker.url().includes("pdf.worker"))!;
+    const reached = await worker.evaluate(
+      (address) => fetch(address).then(() => true, () => false),
+      `${OTHER_SITE}/steal`,
+    );
+    expect(reached).toBe(false);
+  });
 });
 
 test("every page has a strict policy with a new nonce", async ({ request }) => {
   const policies = [];
-  for (const path of ["/", "/", "/cases/x", "/nothing-here"]) {
+  for (const path of [
+    "/",
+    "/",
+    "/cases/x",
+    "/nothing-here",
+    // Close to the addresses of static files, but answered with a page.
+    "/favicon.icoX",
+    "/faviconXico",
+    "/favicon.ico/x",
+    "/_next/staticX",
+  ]) {
     const response = await request.get(`${WEB_URL}${path}`);
     const policy = response.headers()["content-security-policy"];
     expect(policy).toContain("default-src 'none'");
@@ -55,6 +79,10 @@ test("every page has a strict policy with a new nonce", async ({ request }) => {
     policies.push(policy);
   }
   expect(new Set(policies).size).toBe(policies.length);
+
+  const unknownFile = await request.get(`${WEB_URL}/_next/static/unknown.js`);
+  expect(unknownFile.headers()["content-security-policy"]).toBe("default-src 'none'");
+  expect(unknownFile.headers()["x-content-type-options"]).toBe("nosniff");
 });
 
 test("the session token stays in this tab and out of addresses and the page", async ({

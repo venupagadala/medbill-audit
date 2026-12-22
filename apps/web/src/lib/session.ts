@@ -1,6 +1,7 @@
 // The API takes a bearer token straight from the browser, so a script must be
-// able to read it. Session storage keeps it to this tab: it survives a reload,
-// and closing the tab removes it, which matters on a shared computer.
+// able to read it. Session storage keeps it to this tab and through a reload.
+// Closing the tab normally removes it, but a browser that restores a closed
+// window can bring it back, so this alone does not protect a shared computer.
 const STORAGE_KEY = "medbill-session";
 
 export function readToken(): string | undefined {

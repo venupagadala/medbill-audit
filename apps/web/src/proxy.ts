@@ -34,5 +34,6 @@ function contentSecurityPolicy(nonce: string): string {
 }
 
 export const config = {
-  matcher: "/((?!_next/static|favicon.ico).*)",
+  // Real static files only. Any other address answers with a page of ours.
+  matcher: "/((?!_next/static/|favicon\\.ico$).*)",
 };
