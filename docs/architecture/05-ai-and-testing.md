@@ -5,7 +5,7 @@
 ## Extraction
 
 1. Read words and their positions from the PDF. Scanned pages go through OCR first.
-2. Number the lines, keeping the table layout, and send them to a model.
+2. Number the lines, keep the table layout, and send only the charge table and totals to a model, with personal details masked. See [security](07-security.md#rules).
 3. The model returns JSON that **cites line or word numbers** for every field.
 4. Code turns those numbers into highlight boxes, then checks types, dates and totals.
 5. Values that fail a check go to the user for confirmation.

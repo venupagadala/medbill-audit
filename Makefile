@@ -52,8 +52,13 @@ verify-python:
 verify-web:
 	cd apps/web && pnpm typecheck && pnpm lint && pnpm build && pnpm e2e
 
+# Local values only; hosted environments set their own secrets. Needs `make migrate`.
 dev-api:
-	cd services/api && SAMPLES_DIR=../../data/samples go run ./cmd/api
+	cd services/api && SAMPLES_DIR=../../data/samples \
+		WEB_ORIGIN=http://localhost:3000 AI_URL=http://localhost:8081 \
+		AI_WAKE_SECRET=local-wake-secret-not-for-production \
+		SWEEP_SECRET=local-sweep-secret-not-for-production \
+		go run ./cmd/api
 
 dev-ai:
 	uv run uvicorn medbill_ai.main:app --reload --port 8081
