@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fails when generated files do not match contracts/ and data/samples/*/source.json.
+# Fails when generated files do not match contracts/, data/samples/*/source.json, or the pipeline and
+# rules that computed data/samples/*/results.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

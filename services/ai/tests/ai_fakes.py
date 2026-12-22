@@ -4,6 +4,7 @@ import io
 import json
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from medbill_ai.columns import TableText
@@ -33,6 +34,27 @@ class FakeProvider:
                 ]
             }
         )
+
+
+RESPONSES = Path(__file__).parent / "responses"
+
+
+class SampleModel:
+    """Replies to each document of er-001 with the saved text, after raising any `errors`."""
+
+    def __init__(self, *errors: Exception) -> None:
+        self.errors = list(errors)
+        self.asked: list[str] = []
+        self.replies = {
+            name: (RESPONSES / f"er-001-{name}.json").read_text() for name in ("bill", "eob")
+        }
+
+    def complete(self, instructions: str, document: TableText, schema: Mapping[str, Any]) -> str:
+        name = "bill" if schema is BILL_SCHEMA else "eob"
+        self.asked.append(name)
+        if self.errors:
+            raise self.errors.pop(0)
+        return self.replies[name]
 
 
 Text = tuple[float, float, str]  # x and y from the top-left, then the text.

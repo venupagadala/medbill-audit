@@ -1,0 +1,499 @@
+{
+  "status": "ready",
+  "pipelineVersion": "1",
+  "modelVersion": "written-by-hand",
+  "promptVersion": "20da72df2920",
+  "rulesVersion": "1",
+  "extractions": [
+    {
+      "kind": "bill",
+      "data": {
+        "provider": "Example Valley Hospital (fictional)",
+        "accountNumber": "SAMPLE-0001",
+        "statementDate": "2026-11-05",
+        "lines": [
+          {
+            "id": "bill-1",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "18:20",
+            "code": "DEMO-102",
+            "description": "Emergency visit, complex",
+            "units": 1,
+            "chargeCents": 117000,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 136.9,
+                "x1": 574.0,
+                "y1": 149.9
+              }
+            }
+          },
+          {
+            "id": "bill-2",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "18:45",
+            "code": "DEMO-202",
+            "description": "Metabolic blood panel",
+            "units": 1,
+            "chargeCents": 4800,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 154.9,
+                "x1": 574.0,
+                "y1": 167.9
+              }
+            }
+          },
+          {
+            "id": "bill-3",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "18:45",
+            "code": "DEMO-203",
+            "description": "Single electrolyte test",
+            "units": 1,
+            "chargeCents": 1400,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 172.9,
+                "x1": 574.0,
+                "y1": 185.9
+              }
+            }
+          },
+          {
+            "id": "bill-4",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "18:45",
+            "code": "DEMO-201",
+            "description": "Blood count panel",
+            "units": 1,
+            "chargeCents": 3600,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 190.9,
+                "x1": 574.0,
+                "y1": 203.9
+              }
+            }
+          },
+          {
+            "id": "bill-5",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "22:10",
+            "code": "DEMO-201",
+            "modifiers": [
+              "M1"
+            ],
+            "description": "Blood count panel",
+            "units": 1,
+            "chargeCents": 3600,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 208.9,
+                "x1": 574.0,
+                "y1": 221.9
+              }
+            }
+          },
+          {
+            "id": "bill-6",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "19:05",
+            "code": "DEMO-301",
+            "description": "Chest image, two views",
+            "units": 1,
+            "chargeCents": 14000,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 226.9,
+                "x1": 574.0,
+                "y1": 239.9
+              }
+            }
+          },
+          {
+            "id": "bill-7",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "19:05",
+            "code": "DEMO-301",
+            "description": "Chest image, two views",
+            "units": 1,
+            "chargeCents": 14000,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 244.9,
+                "x1": 574.0,
+                "y1": 257.9
+              }
+            }
+          },
+          {
+            "id": "bill-8",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "19:30",
+            "code": "DEMO-401",
+            "description": "IV fluid, first hour",
+            "units": 1,
+            "chargeCents": 126000,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 262.9,
+                "x1": 574.0,
+                "y1": 275.9
+              }
+            }
+          },
+          {
+            "id": "bill-9",
+            "serviceDate": "2026-10-14",
+            "serviceTime": "20:30",
+            "code": "DEMO-402",
+            "description": "IV fluid, additional hour",
+            "units": 2,
+            "chargeCents": 19500,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 280.9,
+                "x1": 574.0,
+                "y1": 293.9
+              }
+            }
+          },
+          {
+            "id": "bill-10",
+            "serviceDate": "2026-10-14",
+            "code": "DEMO-901",
+            "description": "Medical supplies",
+            "units": 1,
+            "chargeCents": 8500,
+            "evidence": {
+              "document": "bill",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 298.9,
+                "x1": 574.0,
+                "y1": 311.9
+              }
+            }
+          }
+        ],
+        "totals": {
+          "chargesCents": 312400,
+          "adjustmentsCents": 110400,
+          "insurancePaidCents": 136800,
+          "patientDueCents": 65200,
+          "patientDueEvidence": {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 338.0,
+              "y0": 382.9,
+              "x1": 574.0,
+              "y1": 395.9
+            }
+          }
+        }
+      },
+      "unclearFields": []
+    },
+    {
+      "kind": "eob",
+      "data": {
+        "plan": "Example Health Plan (fictional)",
+        "claimNumber": "CLAIM-0001",
+        "provider": "Example Valley Hospital (fictional)",
+        "lines": [
+          {
+            "id": "eob-1",
+            "serviceDate": "2026-10-14",
+            "description": "Emergency visit, complex",
+            "billedCents": 117000,
+            "allowedCents": 90000,
+            "planPaidCents": 71200,
+            "patientOwesCents": 18800,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 136.9,
+                "x1": 574.0,
+                "y1": 149.9
+              }
+            }
+          },
+          {
+            "id": "eob-2",
+            "serviceDate": "2026-10-14",
+            "description": "Metabolic blood panel",
+            "billedCents": 4800,
+            "allowedCents": 3600,
+            "planPaidCents": 2880,
+            "patientOwesCents": 720,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 154.9,
+                "x1": 574.0,
+                "y1": 167.9
+              }
+            }
+          },
+          {
+            "id": "eob-3",
+            "serviceDate": "2026-10-14",
+            "description": "Single electrolyte test",
+            "billedCents": 1400,
+            "allowedCents": 1000,
+            "planPaidCents": 800,
+            "patientOwesCents": 200,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 172.9,
+                "x1": 574.0,
+                "y1": 185.9
+              }
+            }
+          },
+          {
+            "id": "eob-4",
+            "serviceDate": "2026-10-14",
+            "description": "Blood count panel",
+            "billedCents": 3600,
+            "allowedCents": 2700,
+            "planPaidCents": 2160,
+            "patientOwesCents": 540,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 190.9,
+                "x1": 574.0,
+                "y1": 203.9
+              }
+            }
+          },
+          {
+            "id": "eob-5",
+            "serviceDate": "2026-10-14",
+            "description": "Blood count panel",
+            "billedCents": 3600,
+            "allowedCents": 2700,
+            "planPaidCents": 2160,
+            "patientOwesCents": 540,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 208.9,
+                "x1": 574.0,
+                "y1": 221.9
+              }
+            }
+          },
+          {
+            "id": "eob-6",
+            "serviceDate": "2026-10-14",
+            "description": "Chest image, two views",
+            "billedCents": 14000,
+            "allowedCents": 10500,
+            "planPaidCents": 8400,
+            "patientOwesCents": 2100,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 226.9,
+                "x1": 574.0,
+                "y1": 239.9
+              }
+            }
+          },
+          {
+            "id": "eob-7",
+            "serviceDate": "2026-10-14",
+            "description": "Chest image, two views",
+            "billedCents": 14000,
+            "allowedCents": 0,
+            "planPaidCents": 0,
+            "patientOwesCents": 0,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 244.9,
+                "x1": 574.0,
+                "y1": 257.9
+              }
+            }
+          },
+          {
+            "id": "eob-8",
+            "serviceDate": "2026-10-14",
+            "description": "IV fluid, first hour",
+            "billedCents": 126000,
+            "allowedCents": 70000,
+            "planPaidCents": 56000,
+            "patientOwesCents": 14000,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 262.9,
+                "x1": 574.0,
+                "y1": 275.9
+              }
+            }
+          },
+          {
+            "id": "eob-9",
+            "serviceDate": "2026-10-14",
+            "description": "IV fluid, additional hour",
+            "billedCents": 19500,
+            "allowedCents": 15000,
+            "planPaidCents": 12000,
+            "patientOwesCents": 3000,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 280.9,
+                "x1": 574.0,
+                "y1": 293.9
+              }
+            }
+          },
+          {
+            "id": "eob-10",
+            "serviceDate": "2026-10-14",
+            "description": "Medical supplies",
+            "billedCents": 8500,
+            "allowedCents": 6500,
+            "planPaidCents": 5200,
+            "patientOwesCents": 1300,
+            "evidence": {
+              "document": "eob",
+              "page": 1,
+              "box": {
+                "x0": 38.0,
+                "y0": 298.9,
+                "x1": 574.0,
+                "y1": 311.9
+              }
+            }
+          }
+        ],
+        "patientOwesCents": 41200,
+        "patientOwesEvidence": {
+          "document": "eob",
+          "page": 1,
+          "box": {
+            "x0": 338.0,
+            "y0": 328.9,
+            "x1": 574.0,
+            "y1": 341.9
+          }
+        }
+      },
+      "unclearFields": []
+    }
+  ],
+  "audit": {
+    "checks": [
+      {
+        "check": "duplicate_charge",
+        "status": "completed"
+      },
+      {
+        "check": "eob_mismatch",
+        "status": "not_run",
+        "reason": "This check is not available yet"
+      },
+      {
+        "check": "high_price",
+        "status": "not_run",
+        "reason": "This check is not available yet"
+      },
+      {
+        "check": "code_conflict",
+        "status": "not_run",
+        "reason": "This check is not available yet"
+      }
+    ],
+    "findings": [
+      {
+        "id": "duplicate_charge:bill-6+bill-7",
+        "check": "duplicate_charge",
+        "confidence": "high",
+        "title": "Possible duplicate charge",
+        "explanation": "2 lines bill code DEMO-301 on 2026-10-14 at 19:05 with the same units, amount and modifiers.",
+        "lineIds": [
+          "bill-6",
+          "bill-7"
+        ],
+        "amountCents": 14000,
+        "evidence": [
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 38.0,
+              "y0": 226.9,
+              "x1": 574.0,
+              "y1": 239.9
+            }
+          },
+          {
+            "document": "bill",
+            "page": 1,
+            "box": {
+              "x0": 38.0,
+              "y0": 244.9,
+              "x1": 574.0,
+              "y1": 257.9
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
