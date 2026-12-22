@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
 import { Client } from "pg";
 import type { components } from "../src/lib/api/schema";
+import { CONTENT_ID } from "../src/lib/focus";
 import { DATABASE_URL, WEB_URL } from "../playwright.config";
 import { audit, bill, eob } from "./sample-results";
 
@@ -117,6 +118,21 @@ export async function expectAccessible(page: Page) {
       colorScheme,
     ).toEqual([]);
   }
+}
+
+/** The text of a long wait appears after five real seconds. */
+export async function expectWakingNotice(page: Page) {
+  await expect(page.getByText("may be waking up")).toBeVisible({ timeout: 10_000 });
+}
+
+/** Where the focus goes when the control that had it makes way for a new page state. */
+export async function expectFocusOnContent(page: Page) {
+  await expect(page.locator(`#${CONTENT_ID}`)).toBeFocused();
+}
+
+/** Whether the focus is on a control or inside the content, not lost to the page. */
+export async function expectFocusKept(page: Page) {
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
 }
 
 export const PHONE = { width: 390, height: 844 };

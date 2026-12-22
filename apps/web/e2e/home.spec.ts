@@ -1,5 +1,13 @@
-import { WEB_URL, WEB_WITHOUT_API_URL } from "../playwright.config";
-import { expect, expectAccessible, PHONE, test } from "./support";
+import { WEB_URL, WEB_WITH_WAKING_API_URL, WEB_WITHOUT_API_URL } from "../playwright.config";
+import {
+  expect,
+  expectAccessible,
+  expectFocusKept,
+  expectFocusOnContent,
+  expectWakingNotice,
+  PHONE,
+  test,
+} from "./support";
 
 const CASES = "**/v1/cases";
 
@@ -14,13 +22,59 @@ test("a visitor sees the sample bills and that they are fictional", async ({ pag
   await expectAccessible(page);
 });
 
+test("the home page shows an example of a marked bill", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const example = page.getByRole("figure");
+  await expect(example.getByRole("table", { name: "Example lines from a fictional bill" })).toBeVisible();
+  await expect(example.getByRole("row", { name: /^1 ?, marked: Chest image, two views/ })).toHaveCount(2);
+  await expect(example).toContainText("Possible duplicate charge.");
+});
+
+test("a first visitor learns why the samples take long", async ({ page }) => {
+  await page.goto(WEB_WITH_WAKING_API_URL, { waitUntil: "commit" });
+  await expect(page.getByText("Loading sample bills…")).toBeVisible();
+  await expect(page.getByText("may be waking up")).toBeHidden();
+  await expectWakingNotice(page);
+  await expect(page.getByRole("heading", { name: "Second sample" })).toBeVisible({ timeout: 15_000 });
+});
+
+test("only one sample can be opened at a time", async ({ page }) => {
+  const sessions: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/v1/sessions")) sessions.push(request.method());
+  });
+  await page.goto(WEB_WITH_WAKING_API_URL, { waitUntil: "commit" });
+  const second = page.getByRole("button", { name: /^Check this bill.*Second sample/ });
+  await expect(second).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: /^Check this bill.*First sample/ }).click();
+  await expect(page.getByRole("button", { name: /^Opening the bill.*First sample/ })).toBeVisible();
+  await expect(second).toBeDisabled();
+  await second.click({ force: true });
+  await expect(page.getByRole("button", { name: /^Opening the bill/ })).toHaveCount(1);
+  expect(sessions).toEqual(["POST"]);
+});
+
 test("a visitor is told what to do when the API is down", async ({ page }) => {
   await page.goto(WEB_WITHOUT_API_URL);
   await expect(page.getByText("The service may still be starting")).toBeVisible();
-  const asksAgain = page.waitForRequest((request) => request.url().startsWith(WEB_WITHOUT_API_URL));
+  // Every state of the page has a title, also while it is trying again.
+  await page.evaluate(() => {
+    const titles = new Set<string>();
+    new MutationObserver(() => titles.add(document.title)).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    Object.assign(window, { titles });
+  });
+  const answer = page.waitForResponse((response) => response.url().startsWith(WEB_WITHOUT_API_URL));
   await page.getByRole("button", { name: "Try again" }).click();
-  await asksAgain;
+  await expectFocusOnContent(page);
+  await (await answer).finished();
+  await expect(page).toHaveTitle("The service did not answer | medbill-audit");
   await expect(page.getByText("The service may still be starting")).toBeVisible();
+  const titles = await page.evaluate(() => [...(window as unknown as { titles: Set<string> }).titles]);
+  expect(titles).not.toContain("");
   await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
   await expectAccessible(page);
 });
@@ -43,16 +97,12 @@ test("opening a sample explains a long wait and ignores a second click", async (
     await held;
     await route.continue();
   });
-  await page.clock.install();
   const opened = openCase();
 
   await expect(page.getByRole("button", { name: /^Opening the bill/ })).toBeVisible();
   await page.getByRole("button", { name: /^Opening the bill/ }).click({ force: true });
   await expect(page.getByText("may be waking up")).toBeHidden();
-  await expect(async () => {
-    await page.clock.runFor(1_000);
-    await expect(page.getByText("may be waking up")).toBeVisible({ timeout: 100 });
-  }).toPass();
+  await expectWakingNotice(page);
 
   release();
   await opened;
@@ -85,6 +135,10 @@ test("a visitor who reached the case limit can start a new session", async ({
   await page.goto(WEB_URL);
   await page.getByRole("button", { name: /^Check this bill/ }).click();
   await expect(page.getByText("as many bills as one private session allows")).toBeVisible();
+  await page.route(CASES, async (route) => {
+    await expectFocusKept(page);
+    await route.continue();
+  });
   await page.getByRole("button", { name: "Start a new session" }).click();
   await page.waitForURL((url) => url.pathname.startsWith("/cases/") && !url.pathname.endsWith(first));
   await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();

@@ -69,6 +69,11 @@
     outline: 3px solid var(--action);
     outline-offset: 2px;
   }
+
+  /* Holds the focus for the next key press; there is nothing to operate. */
+  [tabindex="-1"]:focus-visible {
+    outline: none;
+  }
 }
 
 @layer components {
@@ -110,6 +115,7 @@
 
   .button[aria-disabled="true"] {
     cursor: progress;
+    opacity: 0.65;
   }
 
   /* Documents stay black on white in dark mode, like the paper they stand for. */
@@ -304,6 +310,16 @@
     text-align: left;
   }
 
+  .appears-late {
+    animation: appear 0s 5s backwards;
+  }
+
+  @keyframes appear {
+    from {
+      visibility: hidden;
+    }
+  }
+
   .example-mark {
     background: #ffe680;
     border-block: 2px solid #ffffff;
@@ -327,6 +343,8 @@
   text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
   --min-font-size: 1;
   --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
   --min-font-size-inv: calc(1 / var(--min-font-size));
@@ -351,4 +369,17 @@
 
 .text-layer .markedContent {
   display: contents;
+}
+
+/* pdf.js lays the text of a turned page out unturned. */
+.text-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.text-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.text-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
 }

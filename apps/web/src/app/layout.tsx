@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
+import { CONTENT_ID } from "@/lib/focus";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "medbill-audit: check a hospital bill",
   description: "Find possible errors in an itemized hospital bill.",
 };
 
@@ -27,7 +27,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </p>
           </div>
         </header>
-        {children}
+        {/* Takes the focus when the control that had it goes away. */}
+        <div id={CONTENT_ID} tabIndex={-1}>
+          {children}
+        </div>
       </body>
     </html>
   );
