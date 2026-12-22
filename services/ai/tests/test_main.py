@@ -255,3 +255,12 @@ def test_health_says_which_commit_is_running(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("RENDER_GIT_COMMIT", "0123abc")
     client, _ = make_client()
     assert client.get("/healthz").headers["x-commit"] == "0123abc"
+
+
+def test_the_hosted_login_made_by_the_script_is_accepted(db: Database) -> None:
+    db.run((ROOT / "scripts/hosted-logins.sql").read_text())
+    # The script sets no password; the owner sets one by hand.
+    db.run("ALTER ROLE medbill_ai_service PASSWORD 'test-password'")
+    url = make_conninfo(db.url, user="medbill_ai_service", password="test-password")  # noqa: S106
+    with connect(url) as queue:
+        assert queue.claim() is None
