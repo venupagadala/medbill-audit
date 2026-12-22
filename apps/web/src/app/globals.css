@@ -326,6 +326,20 @@
     }
   }
 
+  /* The status stays in the page, so a screen reader hears the text arrive. */
+  .appears-late.collapsed {
+    animation-name: appear-and-open;
+  }
+
+  @keyframes appear-and-open {
+    from {
+      visibility: hidden;
+      height: 0;
+      margin: 0;
+      overflow: hidden;
+    }
+  }
+
   /* The home page's example: a bill as a table, on paper. */
   .example-paper {
     padding: 1.1rem 0.9rem 1.1rem 0.25rem;
@@ -550,6 +564,7 @@
 
       .extra {
         display: table-cell;
+        white-space: nowrap;
       }
 
       .totals {
@@ -613,11 +628,6 @@
 
   @media (min-width: 64rem) {
     .example-paper {
-      .extra,
-      .modifier {
-        display: table-cell;
-      }
-
       td {
         height: 1.875rem;
       }
@@ -634,6 +644,16 @@
 
       dd + dt {
         margin-top: 0;
+      }
+    }
+  }
+
+  /* Narrower than this, seven columns break every date and code in two. */
+  @media (min-width: 75rem) {
+    .example-paper {
+      .extra,
+      .modifier {
+        display: table-cell;
       }
     }
   }

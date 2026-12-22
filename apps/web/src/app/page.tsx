@@ -55,7 +55,7 @@ export default function Home() {
                   <p role="status" className="flex min-h-11 items-center">
                     {LOADING_SAMPLE}
                   </p>
-                  <WakingNotice />
+                  <WakingNotice takesNoSpaceUntilShown />
                 </>
               }
             >

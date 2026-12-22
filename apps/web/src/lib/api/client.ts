@@ -34,6 +34,8 @@ export function apiClient(baseUrl: string, token?: string) {
 
 export async function listSamples(): Promise<Sample[]> {
   const { data, response } = await apiClient(apiUrl()).GET("/v1/samples");
-  if (!data) throw new Error("The API did not return the sample list", { cause: response.status });
+  if (!data?.samples) {
+    throw new Error("The API did not return the sample list", { cause: response.status });
+  }
   return data.samples;
 }

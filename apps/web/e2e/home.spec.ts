@@ -31,11 +31,46 @@ function inQuestion(check: (typeof findings)[number]["check"]) {
   return amount === undefined ? "Amount not known" : money(amount);
 }
 
+const SURE = {
+  high: "High. The documents show this clearly.",
+  medium: "Medium. It is worth asking about.",
+  low: "Low. There may be a good reason for it.",
+};
+
 const KINDS = [
-  { name: "Duplicate charge", note: "The chest image is listed twice", amount: inQuestion("duplicate_charge"), sure: "High.", lines: 2 },
-  { name: "Insurance mismatch", note: "The bill asks for more than the insurance says is owed", amount: inQuestion("eob_mismatch"), sure: "High.", lines: 1 },
-  { name: "High price", note: "The first hour of IV fluid has a high price", amount: inQuestion("high_price"), sure: "Low.", lines: 1 },
-  { name: "Code conflict", note: "The electrolyte test may already be included", amount: inQuestion("code_conflict"), sure: "Medium.", lines: 2 },
+  {
+    name: "Duplicate charge",
+    note: "The chest image is listed twice",
+    explanation: "Both lines have the same code, date, time and price. One of them may be a mistake.",
+    amount: inQuestion("duplicate_charge"),
+    sure: SURE.high,
+    lines: 2,
+  },
+  {
+    name: "Insurance mismatch",
+    note: "The bill asks for more than the insurance says is owed",
+    explanation: "The bill asks the patient to pay $652.00. The insurance statement says $412.00.",
+    amount: inQuestion("eob_mismatch"),
+    sure: SURE.high,
+    lines: 1,
+  },
+  {
+    name: "High price",
+    note: "The first hour of IV fluid has a high price",
+    explanation:
+      "It is charged at more than three times the reference price. That is not proof of an error, but the hospital can explain it.",
+    amount: inQuestion("high_price"),
+    sure: SURE.low,
+    lines: 1,
+  },
+  {
+    name: "Code conflict",
+    note: "The electrolyte test may already be included",
+    explanation: "The metabolic blood panel includes this test, so the two are not normally charged together.",
+    amount: inQuestion("code_conflict"),
+    sure: SURE.medium,
+    lines: 2,
+  },
 ];
 
 const kind = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
@@ -110,11 +145,11 @@ test("the example offers four kinds, each described by its note", async ({ page 
   await page.goto(WEB_URL);
   const radios = page.getByRole("radiogroup", { name: /^Four kinds of possible errors/ }).getByRole("radio");
   await expect(radios).toHaveCount(KINDS.length);
-  for (const [index, { name, note, amount, sure }] of KINDS.entries()) {
+  for (const [index, { name, note, explanation, amount, sure }] of KINDS.entries()) {
     await expect(radios.nth(index)).toHaveAccessibleName(name);
-    for (const part of [note, `In question ${amount}`, `How sure we are ${sure}`]) {
-      await expect(radios.nth(index)).toHaveAccessibleDescription(new RegExp(part.replace(/[$.]/g, "\\$&")));
-    }
+    await expect(radios.nth(index)).toHaveAccessibleDescription(
+      `${note} ${explanation} In question ${amount} How sure we are ${sure}`,
+    );
   }
   await expect(radios.first()).toBeChecked();
 });
@@ -216,6 +251,47 @@ test("the example repeats sample er-001", async ({ page }) => {
   );
 });
 
+for (const [width, columns] of [
+  [640, ["Date", "Time", "Code", "Description", "Units", "Charge"]],
+  [1024, ["Time", "Description", "Charge"]],
+  [1199, ["Time", "Description", "Charge"]],
+  [1200, ["Date", "Time", "Code", "Mod", "Description", "Units", "Charge"]],
+] as const) {
+  test(`the bill at ${width} px has ${columns.length} columns and keeps dates and codes whole`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(WEB_URL);
+    const table = page.getByRole("table", { name: "Lines of a fictional hospital bill" });
+    await expect(table.locator("th:visible")).toHaveText([...columns]);
+    const broken = await table.locator("td").evaluateAll((cells) =>
+      cells
+        .map((cell) => cell.textContent ?? "")
+        .filter((text, index) => {
+          if (!/^(\d{4}-\d{2}-\d{2}|DEMO-\d+)$/.test(text)) return false;
+          const range = document.createRange();
+          range.selectNodeContents(cells[index]);
+          return range.getClientRects().length > 1;
+        }),
+    );
+    expect(broken).toEqual([]);
+  });
+}
+
+for (const size of [PHONE, DESKTOP]) {
+  test(`the bill does not move when the sample is opened at ${size.width} px`, async ({ page }) => {
+    // Held, so that the page can be looked at while it opens.
+    await page.route(CASES, () => {});
+    await page.route("**/v1/sessions", () => {});
+    await page.setViewportSize(size);
+    await page.goto(WEB_URL);
+    await expect(openButton(page)).toBeVisible();
+    const top = () => page.locator(".example-paper").evaluate((paper) => paper.getBoundingClientRect().top);
+    const before = await top();
+    await openButton(page).click();
+    await expect(page.getByRole("button", { name: /^Opening the bill/ })).toBeVisible();
+    expect(await top()).toBe(before);
+  });
+}
+
 test("the page says what happens next and what the app cannot do", async ({ page }) => {
   await page.goto(WEB_URL);
   const next = page.getByRole("region", { name: "What happens when you open the sample" });
@@ -287,9 +363,20 @@ test("Back returns from the sample to the home page after the link to it was use
   openCase,
 }) => {
   void openCase;
+  await page.setViewportSize(PHONE);
   await page.goto(WEB_URL);
   await expect(openButton(page)).toBeVisible();
-  await page.getByRole("link", { name: "Go to the sample bill" }).click();
+  const link = page.getByRole("link", { name: "Go to the sample bill" });
+  // The second time, the address already ends in the link's "#".
+  for (let press = 1; press <= 2; press++) {
+    await link.scrollIntoViewIfNeeded();
+    await expect(openButton(page)).not.toBeInViewport();
+    await link.click();
+    await expect(openButton(page)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
+  }
+  await page.keyboard.press("Tab");
+  await expect(openButton(page)).toBeFocused();
   await openButton(page).click();
   await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
   await page.goBack();
@@ -394,13 +481,14 @@ test("only one sample can be opened at a time", async ({ page }) => {
 
 test("a visitor is told when the sample cannot be loaded, and can try again", async ({ page }) => {
   let isUp = false;
-  let failure: "drop" | "500" = "drop";
+  let failure: "drop" | "500" | "no list" = "drop";
   let answerNow = () => {};
   const held = new Promise<void>((resolve) => (answerNow = resolve));
   const web = await startWebWithApi((request, response) => {
     // Down: the connection drops without an answer, or the answer is an error.
     if (!isUp && failure === "drop") return void request.socket.destroy();
-    if (!isUp) return void response.writeHead(500).end();
+    if (!isUp && failure === "500") return void response.writeHead(500).end();
+    if (!isUp) return void response.writeHead(200, { "Content-Type": "application/json" }).end("{}");
     // Up, and slow about its first answer.
     void held.then(() => {
       response.setHeader("Content-Type", "application/json");
@@ -429,6 +517,12 @@ test("a visitor is told when the sample cannot be loaded, and can try again", as
     await expect(message).toBeVisible();
     await expect(page).toHaveTitle(TITLE);
     await expect.poll(web.errors).toContain("The sample list could not be loaded: status 500");
+
+    // An answer, but without the list.
+    failure = "no list";
+    await tryAgain.click();
+    await expect.poll(web.errors).toContain("The sample list could not be loaded: status 200");
+    await expect(message).toBeVisible();
 
     isUp = true;
     await tryAgain.click();

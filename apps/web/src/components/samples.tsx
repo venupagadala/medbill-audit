@@ -62,7 +62,7 @@ export function Samples({ apiUrl, samples }: { apiUrl: string; samples: Sample[]
         )}
       </div>
       {isRetrying ? (
-        <WakingNotice />
+        <WakingNotice takesNoSpaceUntilShown />
       ) : !samples ? (
         <>
           <p role="alert" className="max-w-[38rem]">
@@ -103,7 +103,11 @@ export function SampleLink({ className }: { className: string }) {
     <Link
       href={`#${SAMPLE_AREA_ID}`}
       className={className}
-      onNavigate={() => focusContent(SAMPLE_AREA_ID)}
+      onNavigate={() => {
+        focusContent(SAMPLE_AREA_ID);
+        // The router does not scroll when the address already ends in this "#".
+        document.getElementById(SAMPLE_AREA_ID)?.scrollIntoView();
+      }}
     >
       Go to the sample bill
     </Link>
@@ -147,7 +151,7 @@ function SampleRow({
       >
         {label}
       </button>
-      {isOpening && <WakingNotice />}
+      {isOpening && <WakingNotice takesNoSpaceUntilShown />}
       <div role="alert">
         {problem && <p className="mt-3 max-w-[38rem]">{PROBLEMS[problem]}</p>}
       </div>
