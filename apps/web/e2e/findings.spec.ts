@@ -173,8 +173,9 @@ test("on a phone the document stays in view beside the chosen finding", async ({
   await page.getByRole("button", { name: "Bill", exact: true }).click();
   const firstMark = documentPage(page, "Hospital bill").getByRole("button", { name: /^Note 1/ }).first();
   await expect(firstMark).toBeInViewport({ ratio: 1 });
-  await firstMark.click();
   const title = page.getByRole("button", { name: DUPLICATE, exact: true });
+  await title.evaluate((element) => scrollBy(0, element.getBoundingClientRect().top - 100));
+  await firstMark.click();
   await expect(title).toBeFocused();
   const documents = (await page.getByRole("region", { name: "Documents" }).boundingBox())!;
   await expect

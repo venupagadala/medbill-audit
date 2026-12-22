@@ -33,6 +33,12 @@ function setHidden(page: Page, hidden: boolean) {
 
 test("progress shows the current step and what has happened", async ({ page, openCase, database }) => {
   await page.clock.install();
+  const polls = countPolls(page);
+  const positions: number[] = [];
+  page.on("request", (request) => {
+    const after = new URL(request.url()).searchParams.get("after");
+    if (after) positions.push(Number(after));
+  });
   const caseId = await openCase();
   const current = page.locator('[aria-current="step"]');
   await expect(current).toHaveText("NowWait for the reading service");
@@ -49,7 +55,12 @@ test("progress shows the current step and what has happened", async ({ page, ope
   await expect(page.getByRole("heading", { name: "Reading your documents" })).toBeVisible();
   await expect(current).toHaveText("NowRead the documents");
   await expect(page.getByText("may be waking up")).toBeHidden();
-  await page.clock.runFor(30_000);
+
+  // Events already shown are kept, so they are never asked for again.
+  await expect(page.getByText("Found 10 charges")).toBeVisible();
+  for (let i = 0; i < 3; i++) await timeToNextPoll(page, polls);
+  const firstAfter = positions.findIndex((position) => position > 0);
+  expect(new Set(positions.slice(firstAfter)).size).toBe(1);
   await expect(page.getByText("Found 10 charges")).toHaveCount(1);
   await expectAccessible(page);
 });
