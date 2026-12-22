@@ -67,10 +67,8 @@ def test_a_statement_for_other_services_is_not_compared(change: dict[str, object
     assert judged(bill(line(1)), eob(eob_line(1, **change))) == ("not_run", [])
 
 
-def test_another_provider_is_compared_only_if_every_line_matches() -> None:
+def test_another_provider_with_every_line_matching_is_less_sure() -> None:
     a_bill = bill(line(1), line(2, chargeCents=900), provider="Valley Hospital")
-    other = eob(eob_line(1), provider="Lakeside Imaging")
-    assert judged(a_bill, other) == ("not_run", [])
     full = eob(eob_line(1), eob_line(2, billedCents=900), provider="Lakeside Imaging")
     assert judged(a_bill, full) == ("completed", [("medium", 2000)])
 
@@ -120,3 +118,84 @@ def test_without_any_evidence_there_is_no_finding() -> None:
     statement = eob(eob_line(1))
     statement.patientOwesEvidence = None
     assert judged(a_bill, statement) == ("partial", [])
+
+
+@pytest.mark.parametrize("unclear", [[], ["/bill/lines/0/description", "/eob/lines/0/description"]])
+def test_missing_descriptions_never_confirm_a_match(unclear: list[str]) -> None:
+    a_bill = bill(line(1, description=None))
+    statement = eob(eob_line(1, description=None))
+    assert judged(a_bill, statement, unread(*unclear)) == ("completed", [("medium", 2000)])
+
+
+@pytest.mark.parametrize("path", ["/bill/lines/0/description", "/eob/lines/0/description"])
+def test_an_unread_description_never_confirms_a_match(path: str) -> None:
+    result = judged(bill(line(1)), eob(eob_line(1)), unread(path))
+    assert result == ("completed", [("medium", 2000)])
+
+
+@pytest.mark.parametrize("credit", [0, -4000])
+def test_grouped_rows_with_the_same_total_for_a_date_are_compared_unsurely(credit: int) -> None:
+    a_bill = bill(
+        line(1, chargeCents=10000), line(2, chargeCents=5000), line(3, chargeCents=credit)
+    )
+    statement = eob(eob_line(1, billedCents=15000 + credit))
+    assert judged(a_bill, statement) == ("partial", [("low", 2000)])
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Valley Hospital", "The Valley Hospital"),
+        ("Valley Hospital, Inc.", "Valley Hospital"),
+        ("Valley Hospital L.L.C.", "Valley Hospital"),
+        ("St. Mary's Hospital", "St Marys Hospital"),
+        ("Valley Hospital & Clinic", "Valley Hospital and Clinic"),
+    ],
+)
+def test_usual_ways_of_writing_a_name_are_one_provider(first: str, second: str) -> None:
+    a_bill = bill(line(1), line(2, chargeCents=900), provider=first)
+    run, _ = check_eob(a_bill, eob(eob_line(1), provider=second), [])
+    assert run.reason and "provider" not in run.reason
+
+
+def test_a_different_name_with_some_lines_matching_is_unsure_and_says_so() -> None:
+    a_bill = bill(line(1), line(2, chargeCents=900), provider="Valley Hospital")
+    run, findings = check_eob(a_bill, eob(eob_line(1), provider="Lakeside Imaging"), [])
+    assert run.status == "partial" and run.reason and "different provider" in run.reason
+    assert [f.confidence for f in findings] == ["low"]
+    assert "may name a different provider" in findings[0].explanation
+
+
+def test_a_different_name_with_no_lines_matching_is_not_compared() -> None:
+    a_bill = bill(line(1), line(2, chargeCents=900), provider="Valley Hospital")
+    statement = eob(eob_line(1, billedCents=14900), provider="Lakeside Imaging")
+    assert judged(a_bill, statement) == ("not_run", [])
+
+
+def test_a_credit_on_the_statement_never_raises_the_amount_above_the_bill() -> None:
+    run, findings = check_eob(bill(line(1)), eob(eob_line(1), owes=-1000), [])
+    assert [f.amountCents for f in findings] == [5000]
+    explanation = findings[0].explanation
+    assert "nothing for you to pay" in explanation and "credit of $10.00" in explanation
+    assert "difference of $50.00" in explanation
+
+
+@pytest.mark.parametrize(
+    ("a_bill", "statement", "path"),
+    [
+        (bill(line(1), due=None), eob(eob_line(1)), "/bill/totals/patientDueCents"),
+        (bill(line(1)), eob(eob_line(1), owes=None), "/eob/patientOwesCents"),
+    ],
+)
+def test_a_total_is_missing_or_could_not_be_read(a_bill: Bill, statement: Eob, path: str) -> None:
+    absent, _ = check_eob(a_bill, statement, [])
+    unreadable, _ = check_eob(a_bill, statement, unread(path))
+    assert absent.reason and absent.reason.endswith("is missing")
+    assert unreadable.reason and unreadable.reason.endswith("could not be read")
+
+
+def test_an_unread_line_keeps_other_services_from_being_assumed() -> None:
+    a_bill = bill(line(1), line(2, chargeCents=None))
+    statement = eob(eob_line(1, serviceDate="2026-01-01"))
+    result = judged(a_bill, statement, unread("/bill/lines/1/chargeCents"))
+    assert result == ("partial", [("low", 2000)])

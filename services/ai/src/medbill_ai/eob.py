@@ -30,8 +30,18 @@ from medbill_ai.lines import (
 Service = tuple[date, int, str | None]  # Date, amount billed and description.
 
 
+COMPANY_ENDINGS = {"inc", "incorporated", "llc", "ltd", "corp", "pllc"}
+
+
 def _name(provider: str | None) -> list[str]:
-    return re.findall(r"\w+", (provider or "").casefold())
+    """The words of a name, without what different documents write differently."""
+    plain = re.sub(r"[.'\u2019]", "", (provider or "").casefold()).replace("&", " and ")
+    name = re.findall(r"\w+", plain)
+    if name[:1] == ["the"]:
+        name = name[1:]
+    while name and name[-1] in COMPANY_ENDINGS:
+        name = name[:-1]
+    return name
 
 
 def _bill_services(bill: Bill, unclear: list[UnclearField]) -> tuple[list[Service], bool]:
@@ -45,7 +55,8 @@ def _bill_services(bill: Bill, unclear: list[UnclearField]) -> tuple[list[Servic
         if unreadable or line.serviceDate is None or line.chargeCents is None:
             whole = False
         elif line.chargeCents > 0 and line.id not in taken_back:
-            services.append((line.serviceDate, line.chargeCents, words(line.description)))
+            description = None if "description" in bad else words(line.description)
+            services.append((line.serviceDate, line.chargeCents, description))
     return services, whole
 
 
@@ -54,11 +65,13 @@ def _eob_services(eob: Eob, unclear: list[UnclearField]) -> tuple[list[Service],
     services, whole = [], not rows_missing(unclear, "eob")
     reversals: Counter[tuple[date, int]] = Counter()
     for line in eob.lines:
-        bad = unread.get(line.id, set()) & {"serviceDate", "billedCents"}
-        if bad or line.serviceDate is None or line.billedCents is None:
+        bad = unread.get(line.id, set())
+        unreadable = bad & {"serviceDate", "billedCents"}
+        if unreadable or line.serviceDate is None or line.billedCents is None:
             whole = False
         elif line.billedCents > 0:
-            services.append((line.serviceDate, line.billedCents, words(line.description)))
+            description = None if "description" in bad else words(line.description)
+            services.append((line.serviceDate, line.billedCents, description))
         elif line.billedCents < 0:
             reversals[line.serviceDate, -line.billedCents] += 1
     standing = []
@@ -73,6 +86,17 @@ def _eob_services(eob: Eob, unclear: list[UnclearField]) -> tuple[list[Service],
 def _shared(first: list[Service], second: list[Service], parts: int) -> int:
     """How many services pair off one to one on their first `parts` values."""
     return (Counter(s[:parts] for s in first) & Counter(s[:parts] for s in second)).total()
+
+
+def _a_date_agrees(bill: Bill, eob: Eob) -> bool:
+    """Whether the charges of one date, less credits, add up alike on both documents."""
+    charged: Counter[date | None] = Counter()
+    covered: Counter[date | None] = Counter()
+    for line in bill.lines:
+        charged[line.serviceDate] += line.chargeCents or 0
+    for item in eob.lines:
+        covered[item.serviceDate] += item.billedCents or 0
+    return any(total > 0 and covered[day] == total for day, total in charged.items())
 
 
 def check_eob(
@@ -93,17 +117,20 @@ def check_eob(
     same = whole and 0 < paired == len(charged) == len(covered)
     names = _name(bill.provider), _name(eob.provider)
     other_provider = all(names) and names[0] != names[1]
-    if other_provider and not same:
+    if other_provider and not paired:
         return not_run("The insurance statement names a different provider")
-    if whole and charged and covered and not paired:
+    # One side may group into one row what the other lists line by line.
+    if whole and charged and covered and not paired and not _a_date_agrees(bill, eob):
         return not_run("The insurance statement seems to be for other services")
 
     due = None if "/bill/totals/patientDueCents" in paths else bill.totals.patientDueCents
     owes = None if "/eob/patientOwesCents" in paths else eob.patientOwesCents
     if due is None:
-        return not_run("The amount the bill asks you to pay could not be read")
+        state = "could not be read" if "/bill/totals/patientDueCents" in paths else "is missing"
+        return not_run(f"The amount the bill asks you to pay {state}")
     if owes is None:
-        return not_run("The amount you owe on the insurance statement could not be read")
+        state = "could not be read" if "/eob/patientOwesCents" in paths else "is missing"
+        return not_run(f"The amount you owe on the insurance statement {state}")
 
     reasons = []
     caveat = ""
@@ -113,16 +140,26 @@ def check_eob(
         caveat = (
             " The two may not cover the same services, so check that before you dispute anything."
         )
-    elif other_provider or _shared(charged, covered, 3) < paired:
+        if other_provider:
+            reasons.append("The insurance statement may name a different provider")
+            caveat += " The statement may name a different provider."
+    # A line without a description never confirms a match.
+    elif other_provider or _shared([s for s in charged if s[2]], covered, 3) < paired:
         confidence = Confidence.medium
     else:
         confidence = Confidence.high
 
     findings: list[Finding] = []
     # The bill may ask for nothing, or hold a credit: then there is nothing to overpay.
-    if due > 0 and due > owes:
+    owed = max(owes, 0)  # A credit on the statement means there is nothing to pay.
+    if due > owed:
         printed = (bill.totals.patientDueEvidence, eob.patientOwesEvidence)
         evidence = [item for item in printed if item]
+        says = (
+            f"says you owe {money(owes)}"
+            if owes >= 0
+            else f"shows nothing for you to pay (it lists a credit of {money(-owes)})"
+        )
         if evidence:
             findings.append(
                 Finding(
@@ -132,11 +169,10 @@ def check_eob(
                     title="Possible overcharge compared with your insurance",
                     explanation=(
                         f"The bill asks you to pay {money(due)}, but your insurance statement "
-                        f"says you owe {money(owes)}. The difference of {money(due - owes)} "
-                        f"may be an error.{caveat}"
+                        f"{says}. The difference of {money(due - owed)} may be an error.{caveat}"
                     ),
                     lineIds=[],
-                    amountCents=due - owes,
+                    amountCents=due - owed,
                     evidence=evidence,
                 )
             )
