@@ -28,8 +28,18 @@ MAX_REPLY_BYTES = 1_000_000
 MAX_OUTPUT_TOKENS = 40_000  # Room for the 500 rows that extraction accepts.
 
 
+TEMPORARY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
 class ProviderError(Exception):
-    """The model could not be reached or gave no complete answer. Carries no bill text."""
+    """The model could not be reached or gave no complete answer. Carries no bill text.
+
+    `temporary` says that the same call may work later, so a caller may retry it.
+    """
+
+    def __init__(self, message: str, *, temporary: bool = False) -> None:
+        super().__init__(message)
+        self.temporary = temporary
 
 
 class Provider(Protocol):
@@ -119,14 +129,19 @@ class Gemini:
         # Failures are raised outside the handler, so that no error is chained: an HTTP
         # error holds the reply, and others can quote the request or its headers.
         failure = None
+        temporary = False
         try:
             raw = self._transport(request)
         except urllib.error.HTTPError as error:
             failure = f"Gemini returned HTTP {error.code}"
-        except (OSError, http.client.HTTPException, ValueError):
+            temporary = error.code in TEMPORARY_STATUSES
+        except (OSError, http.client.HTTPException):  # Timeouts and lost connections.
+            failure = "Gemini could not be reached"
+            temporary = True
+        except ValueError:  # The request itself cannot be sent.
             failure = "Gemini could not be reached"
         if failure:
-            raise ProviderError(failure)
+            raise ProviderError(failure, temporary=temporary)
         if len(raw) > MAX_REPLY_BYTES:
             raise ProviderError("Gemini's reply was too large")
         try:

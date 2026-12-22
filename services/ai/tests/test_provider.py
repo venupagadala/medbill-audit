@@ -120,3 +120,26 @@ def test_a_call_has_an_overall_deadline(monkeypatch: pytest.MonkeyPatch) -> None
     with pytest.raises(TimeoutError):
         provider._send(urllib.request.Request("https://example.invalid"))
     assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.parametrize(
+    ("error", "temporary"),
+    [
+        *[
+            (urllib.error.HTTPError("url", code, "", Message(), None), code not in (400, 401, 403))
+            for code in (429, 500, 502, 503, 504, 400, 401, 403)
+        ],
+        (TimeoutError(), True),
+        (urllib.error.URLError("refused"), True),
+        (ValueError("bad header"), False),
+    ],
+)
+def test_temporary_failures_are_told_apart(
+    error: Exception, temporary: bool, document: TableText
+) -> None:
+    def fail(request: urllib.request.Request) -> bytes:
+        raise error
+
+    with pytest.raises(ProviderError) as raised:
+        complete(fail, document)
+    assert raised.value.temporary is temporary
