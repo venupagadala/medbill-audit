@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 
-from medbill_ai.layout import Rows, below, labelled
+from medbill_ai.layout import BELOW_POINTS, COLUMN_SLACK, Rows, labelled
 from medbill_ai.pdf import Line
 from medbill_ai.values import DATE, amounts, dates
 
@@ -55,17 +55,20 @@ IDENTITY_LABELS = re.compile(
 
 _SUFFIX = (
     "street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|way|place|pl|terrace"
-    "|circle|cir|highway|hwy|parkway|pkwy|trail"
+    "|circle|cir|highway|hwy|parkway|pkwy|trail|loop"
 )
-_SUFFIXES = "|".join(f"{word.title()}|{word.upper()}" for word in _SUFFIX.split("|")) + "|Ct"
+_SUFFIXES = (
+    "|".join(f"{word.title()}|{word.upper()}" for word in _SUFFIX.split("|")) + r"|Ct|CT(?=,|$)"
+)
 # Street names are capitalised, which keeps "3 way" and "1 unit" in a description.
+_STREET_NAME = r"(?:[A-Z][\w'.-]*|\d+(?:st|nd|rd|th|ST|ND|RD|TH))"
 _STREET = (
-    rf"(?<![\w/.-])\d{{1,6}}[ \t]+(?:[A-Z][\w'.-]*[ \t]+){{1,4}}?(?:{_SUFFIXES})\b\.?"
+    rf"(?<![\w/.-])\d{{1,6}}[ \t]+(?:{_STREET_NAME}[ \t]+){{1,4}}?(?:{_SUFFIXES})\b\.?"
     r"(?:,?[ \t]*(?:Apt|APT|Unit|UNIT|Suite|SUITE|Ste|STE|#)\.?[ \t]*[\w-]+)?"
     r"|\b[Pp]\.?[ \t]?[Oo]\.?[ \t](?:Box|BOX)[ \t]+\d+"
 )
 _CITY = (
-    r"(?:[A-Za-z][A-Za-z.'-]*[ \t]){0,3}[A-Za-z][A-Za-z.'-]*,[ \t]*[A-Z]{2}[ \t]+"
+    r"(?:[A-Za-z][A-Za-z.'-]*[ \t]){0,3}[A-Za-z][A-Za-z.'-]*,?[ \t]*\b[A-Z]{2}[ \t]+"
     r"\d{5}(?:-\d{4})?\b"
 )
 ADDRESS_PATTERNS = [re.compile(_STREET), re.compile(_CITY)]
@@ -90,6 +93,7 @@ _COMMON = frozenset(
 )
 _STREET_WORDS = frozenset(_SUFFIX.split("|")) | {"apt", "unit", "suite", "ste", "box", "north"}
 _ORGANISATION = re.compile(r"hospital|medical|clinic|health|center|centre", re.IGNORECASE)
+BLOCK_LINES = 4  # How many lines of a mailing block may stand above its street.
 _WORD = re.compile(r"[^\W\d_]+")
 
 
@@ -153,21 +157,30 @@ def identity(rows: Rows, account_numbers: list[str]) -> Identity:
                     found.add("ADDRESS", match[0])
             for match in _HONORIFIC.finditer(cell.text):
                 found.add("NAME", match[0].split(".", 1)[-1])
-    # An unlabelled mailing block: the line above a street address is a name.
-    for row in rows:
-        for cell in row:
-            text = cell.text.split(":")[-1].strip()
-            if (
-                text
-                and any(
-                    p.match(other.text) for p in ADDRESS_PATTERNS for other in below(rows, cell)
-                )
-                and not any(c.isdigit() for c in text)
-                and len(text.split()) <= 5
-                and not _ORGANISATION.search(text)
-            ):
-                found.add("NAME", text)
+    # An unlabelled mailing block: what stands above a street or a town is part of it.
+    places = [(n, c) for n, row in enumerate(rows) for c in row if _is_place(c.text)]
+    for at, place in places:
+        under = place
+        for row in reversed(rows[max(at - BLOCK_LINES, 0) : at]):
+            above = [
+                c
+                for c in row
+                if abs(c.x0 - under.x0) <= COLUMN_SLACK and 0 < under.y0 - c.y0 <= BELOW_POINTS
+            ]
+            if not above or ":" in above[0].text.removeprefix("c/o"):
+                break
+            under = above[0]
+            text = under.text
+            if _is_place(text) or _ORGANISATION.search(text) or amounts(text):
+                continue
+            if len(text.split()) <= 5:
+                digits = any(c.isdigit() for c in text)
+                found.add("ADDRESS" if digits else "NAME", text.removeprefix("c/o"))
     return found
+
+
+def _is_place(text: str) -> bool:
+    return any(pattern.search(text) for pattern in ADDRESS_PATTERNS)
 
 
 def redact(line: Line, known: Identity) -> Line:
