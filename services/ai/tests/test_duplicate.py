@@ -1,32 +1,11 @@
 from pathlib import Path
 
 import pytest
+from check_builders import line
 from medbill_ai.duplicate import check_duplicates
-from medbill_contracts.models import (
-    Bill,
-    BillLine,
-    Box,
-    DocumentKind,
-    Evidence,
-    UnclearField,
-)
+from medbill_contracts.models import Bill, BillLine, UnclearField
 
 SAMPLE = Path(__file__).parents[3] / "data/samples/er-001/bill.json"
-EVIDENCE = Evidence(document=DocumentKind.bill, page=1, box=Box(x0=0, y0=0, x1=1, y1=1))
-
-
-def line(number: int, **changes: object) -> BillLine:
-    values: dict[str, object] = {
-        "id": f"bill-{number}",
-        "serviceDate": "2026-10-14",
-        "serviceTime": "19:05",
-        "code": "DEMO-301",
-        "description": "Chest image",
-        "units": 1,
-        "chargeCents": 14000,
-        "evidence": EVIDENCE,
-    }
-    return BillLine.model_validate({**values, **changes})
 
 
 def found(*lines: BillLine) -> list[tuple[list[str], str, int | None]]:

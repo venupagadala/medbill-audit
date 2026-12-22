@@ -1,0 +1,103 @@
+"""What the checks share: unread values, matching and reversed charges, and results."""
+
+import re
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import date
+
+from medbill_contracts.models import BillLine, CheckName, CheckRun, Status2, UnclearField
+
+_UNREAD_LINE = re.compile(r"/(bill|eob)/lines/(\d+)/(\w+)")
+
+
+def unread_values(
+    ids: Sequence[str], unclear: Sequence[UnclearField], document: str = "bill"
+) -> dict[str, set[str]]:
+    """The names of the values of each line that extraction could not read, by line id."""
+    unread: defaultdict[str, set[str]] = defaultdict(set)
+    for field in unclear:
+        match = _UNREAD_LINE.fullmatch(field.path)
+        if match and match[1] == document and int(match[2]) < len(ids):
+            unread[ids[int(match[2])]].add(match[3])
+    return dict(unread)
+
+
+def rows_missing(unclear: Sequence[UnclearField], document: str = "bill") -> bool:
+    # A charge total that the lines do not add up to means a line may be missing.
+    return any(
+        field.path.startswith(f"/{document}/lines/-")
+        or (field.path == f"/{document}/totals/chargesCents" and bool(field.value))
+        for field in unclear
+    )
+
+
+def words(description: str | None) -> str | None:
+    return " ".join(description.split()).casefold() if description else None
+
+
+def modifiers(line: BillLine) -> frozenset[str]:
+    return frozenset(m.upper() for m in line.modifiers or [])
+
+
+@dataclass(frozen=True)
+class Key:
+    code: str | None
+    description: str | None  # Compared only when there is no code.
+    day: date
+    time: str | None
+    units: int
+    cents: int  # Without its sign, so that a reversal matches its charge.
+    modifiers: frozenset[str]
+
+
+def key(line: BillLine) -> Key | None:
+    """None when the line lacks a value without which it cannot be compared."""
+    description = None if line.code else words(line.description)
+    if line.serviceDate is None or line.units is None or line.chargeCents is None:
+        return None
+    if not (line.code or description):
+        return None
+    return Key(
+        line.code,
+        description,
+        line.serviceDate,
+        line.serviceTime,
+        line.units,
+        abs(line.chargeCents),
+        modifiers(line),
+    )
+
+
+def reversed_ids(lines: Sequence[BillLine], unread: dict[str, set[str]]) -> set[str]:
+    """Charges that a negative line with the same details takes back, one for each."""
+    charges: defaultdict[Key, list[str]] = defaultdict(list)
+    credits = []
+    for line in lines:
+        found = None if line.id in unread else key(line)
+        if found is None:
+            continue
+        if (line.chargeCents or 0) > 0:
+            charges[replace(found, time=None)].append(line.id)
+        else:
+            credits.append(replace(found, time=None))
+    return {charges[credit].pop() for credit in credits if charges[credit]}
+
+
+def money(cents: int) -> str:
+    sign, cents = ("-" if cents < 0 else ""), abs(cents)
+    return f"{sign}${cents // 100:,}.{cents % 100:02d}"
+
+
+def check_run(check: CheckName, reasons: list[str], *, ran: bool = True) -> CheckRun:
+    """Completed without reasons, partial with them, and not_run when nothing was judged."""
+    status = Status2.partial if reasons else Status2.completed
+    return CheckRun(
+        check=check,
+        status=status if ran else Status2.not_run,
+        reason=". ".join(reasons) or None,
+    )
+
+
+def count(number: int, what: str) -> str:
+    return f"{number} {what}" if number == 1 else f"{number} {what}s"
