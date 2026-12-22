@@ -24,7 +24,7 @@ flowchart TD
 
 | State | Meaning | Next states |
 |---|---|---|
-| `queued` | Waiting to be processed | `extracting`, `failed` |
+| `queued` | Waiting to be processed | `extracting`, `checking` when only the checks are repeated, `failed` |
 | `extracting` | Reading the documents | `needs_review`, `checking`, `not_itemized`, `failed` |
 | `needs_review` | The user must confirm unclear fields | `checking` |
 | `checking` | Running the checks | `ready`, `failed` |

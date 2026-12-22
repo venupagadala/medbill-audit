@@ -537,6 +537,9 @@ type ServerInterface interface {
 
 	// (GET /v1/cases/{caseId}/events)
 	ListCaseEvents(w http.ResponseWriter, r *http.Request, caseId CaseId, params ListCaseEventsParams)
+	// RetryCase Process a failed case again
+	// (POST /v1/cases/{caseId}/retry)
+	RetryCase(w http.ResponseWriter, r *http.Request, caseId CaseId)
 
 	// (GET /v1/samples)
 	ListSamples(w http.ResponseWriter, r *http.Request)
@@ -783,6 +786,32 @@ func (siw *ServerInterfaceWrapper) ListCaseEvents(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// RetryCase operation middleware
+func (siw *ServerInterfaceWrapper) RetryCase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "caseId" -------------
+	var caseId CaseId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "caseId", r.PathValue("caseId"), &caseId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "caseId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RetryCase(w, r, caseId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListSamples operation middleware
 func (siw *ServerInterfaceWrapper) ListSamples(w http.ResponseWriter, r *http.Request) {
 
@@ -939,6 +968,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/cases/{caseId}", wrapper.DeleteCase)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/cases/{caseId}", wrapper.GetCase)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/cases/{caseId}", wrapper.UpdateCase)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/cases/{caseId}/retry", wrapper.RetryCase)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/cases/{caseId}/documents/{kind}", wrapper.GetDocument)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/cases/{caseId}/events", wrapper.ListCaseEvents)
 

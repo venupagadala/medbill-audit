@@ -407,7 +407,9 @@ func TestASessionMakesAtMost200ChangesADay(t *testing.T) {
 	a := newAPI(t)
 	token := a.session()
 	a.changes(token, 500, "25 hours")
-	a.changes(token, 197, "23 hours")
+	a.changes(token, 196, "23 hours")
+	a.exec(`INSERT INTO app.audit_log (session_id, action) SELECT id, 'case.retried' FROM app.sessions WHERE token_hash = $1`,
+		hashToken(token))
 	path := a.createCase(token)
 
 	// Two changes are left, however many requests ask at once.
@@ -426,6 +428,7 @@ func TestASessionMakesAtMost200ChangesADay(t *testing.T) {
 		t.Fatalf("got %v", results)
 	}
 	a.expect(http.StatusTooManyRequests, "PATCH", path, token, `{"deadline":"2027-01-31"}`, nil)
+	a.expect(http.StatusTooManyRequests, "POST", path+"/retry", token, "", nil)
 	a.expect(http.StatusNoContent, "DELETE", path, token, "", nil) // removing data always works
 	a.expect(http.StatusTooManyRequests, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, nil)
 	a.createCase(a.session())
@@ -445,4 +448,106 @@ func TestClosingACaseNeedsAnOutcome(t *testing.T) {
 	a.expect(http.StatusOK, "PATCH", sentNow, token, `{"status":"closed","outcome":"not_disputed"}`, nil)
 	a.expect(http.StatusOK, "PATCH", recordedEarlier, token, `{"outcome":"corrected"}`, nil)
 	a.expect(http.StatusOK, "PATCH", recordedEarlier, token, `{"status":"closed"}`, nil)
+}
+
+func TestACaseFromASampleWithSavedResultsIsReadyAtOnce(t *testing.T) {
+	a := newAPI(t)
+	if a.results == nil {
+		t.Fatal("er-001 has no saved results")
+	}
+	a.samples[0].results = a.results
+	token := a.session()
+	var created contract.Case
+	a.expect(http.StatusCreated, "POST", "/v1/cases", token, `{"sampleId":"er-001"}`, &created)
+	if created.Status != "ready" {
+		t.Fatalf("got %+v", created)
+	}
+
+	path := "/v1/cases/" + created.Id.String()
+	var detail contract.CaseDetail
+	a.expect(http.StatusOK, "GET", path, token, "", &detail)
+	if detail.Case.Status != "ready" || detail.Bill == nil || len(detail.Bill.Lines) != 10 || detail.Eob == nil ||
+		detail.Audit == nil || len(detail.Audit.Checks) != 4 || len(detail.Audit.Findings) != 4 {
+		t.Fatalf("got %+v", detail)
+	}
+	var list struct{ Events []contract.CaseEvent }
+	a.expect(http.StatusOK, "GET", path+"/events", token, "", &list)
+	if len(list.Events) != 1 || list.Events[0].Message != processedInAdvance {
+		t.Fatalf("got %+v", list)
+	}
+	versions := `app.audits a JOIN app.extractions e USING (case_id) WHERE a.rules_version = $1 AND
+		e.pipeline_version = $2 AND e.model_version IS NULL AND e.prompt_version IS NULL`
+	r := a.results
+	if a.count(versions, r.RulesVersion, r.PipelineVersion) != 2 {
+		t.Fatal("the versions were not saved")
+	}
+	a.waker.calls.Wait()
+	if a.count("app.jobs") != 0 || len(a.wakes) != 0 {
+		t.Fatal("a job was queued for results that already exist")
+	}
+}
+
+func TestRetryQueuesTheStepThatFailed(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	for _, kind := range []string{"extract", "check"} {
+		caseID := a.job(token, "failed", "failed", 3, nil)
+		path := "/v1/cases/" + caseID
+		a.exec(`UPDATE app.cases SET failure_reason = 'It broke.' WHERE id = $1`, caseID)
+		a.exec(`UPDATE app.jobs SET kind = $2 WHERE case_id = $1`, caseID, kind)
+		// A later failed question must not be repeated in its place.
+		a.exec(`INSERT INTO app.jobs (case_id, kind, status, created_at)
+			VALUES ($1, 'answer', 'failed', now() + interval '1 second')`, caseID)
+
+		var queued contract.Case
+		a.expect(http.StatusAccepted, "POST", path+"/retry", token, "", &queued)
+		if queued.Status != "queued" || queued.FailureReason != nil {
+			t.Fatalf("%s: got %+v", kind, queued)
+		}
+		a.wake()
+		if a.count(`app.jobs WHERE case_id = $1 AND kind = $2 AND status = 'queued' AND attempts = 0`, caseID, kind) != 1 ||
+			a.count(`app.audit_log WHERE case_id = $1 AND action = 'case.retried'`, caseID) != 1 {
+			t.Fatalf("%s: want one new job and one audit record", kind)
+		}
+		// Asking twice does not queue a second job.
+		a.expect(http.StatusConflict, "POST", path+"/retry", token, "", nil)
+		if a.count(`app.jobs WHERE case_id = $1 AND status = 'queued'`, caseID) != 1 {
+			t.Fatalf("%s: queued twice", kind)
+		}
+	}
+}
+
+func TestRetryAfterAFailedCheckKeepsWhatTheUserConfirmed(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	caseID := a.job(token, "failed", "done", 1, nil)
+	a.exec(`INSERT INTO app.jobs (case_id, kind, status, attempts, created_at)
+		VALUES ($1, 'check', 'failed', 3, now() + interval '1 second')`, caseID)
+	a.exec(`INSERT INTO app.extractions (case_id, kind, data, pipeline_version) VALUES ($1, 'bill', $2, '1')`,
+		caseID, billJSON)
+
+	a.expect(http.StatusAccepted, "POST", "/v1/cases/"+caseID+"/retry", token, "", nil)
+	if a.count(`app.jobs WHERE case_id = $1 AND kind = 'check' AND status = 'queued'`, caseID) != 1 ||
+		a.count(`app.jobs WHERE case_id = $1 AND status = 'queued'`, caseID) != 1 {
+		t.Fatal("want only the check queued again")
+	}
+	if a.count(`app.extractions WHERE case_id = $1 AND data = $2::jsonb AND unclear_fields = '[]'`, caseID, billJSON) != 1 {
+		t.Fatal("the confirmed values changed")
+	}
+}
+
+func TestOnlyAFailedCaseCanBeRetried(t *testing.T) {
+	a := newAPI(t)
+	token := a.session()
+	path := a.createCase(token)
+	for _, status := range []string{
+		"queued", "extracting", "needs_review", "checking", "not_itemized", "ready", "disputing", "closed",
+	} {
+		a.exec(`UPDATE app.cases SET status = $1`, status)
+		var refused contract.Error
+		a.expect(http.StatusConflict, "POST", path+"/retry", token, "", &refused)
+		if refused.Code != "status_change_not_allowed" || a.count("app.jobs") != 1 {
+			t.Errorf("%s: got %+v", status, refused)
+		}
+	}
 }

@@ -4,13 +4,12 @@ Two lines match when they have the same code, service date, time (or neither has
 one), set of modifiers, units and amount. Lines without a code are matched on
 description instead. Confidence drops when a time or code is absent. A line with a
 compared value that could not be read matches nothing, because what was not read
-cannot be called equal. A negative line with the same details reverses one charge.
+cannot be called equal. A negative line with the same details reverses one charge,
+and a finding is less sure when a credit that reverses none may belong to it.
 """
 
-import re
 from collections import defaultdict
-from dataclasses import dataclass, replace
-from datetime import date
+from dataclasses import replace
 
 from medbill_contracts.models import (
     BillLine,
@@ -18,57 +17,32 @@ from medbill_contracts.models import (
     CheckRun,
     Confidence,
     Finding,
-    Status2,
     UnclearField,
 )
 
-_UNCLEAR_LINE = re.compile(
-    r"/bill/lines/(\d+)/(?:serviceDate|serviceTime|code|modifiers|units|chargeCents)"
+from medbill_ai.lines import (
+    Key,
+    Reversals,
+    check_run,
+    credit_reasons,
+    creditable_cents,
+    key,
+    reversals,
+    rows_missing,
+    unread_values,
 )
 
-
-@dataclass(frozen=True)
-class _Key:
-    code: str | None
-    description: str | None  # Compared only when there is no code.
-    day: date
-    time: str | None
-    units: int
-    cents: int  # Without its sign, so that a reversal matches its charge.
-    modifiers: frozenset[str]
+_COMPARED = {"serviceDate", "serviceTime", "code", "modifiers", "units", "chargeCents"}
 
 
-def _words(description: str | None) -> str | None:
-    return " ".join(description.split()).casefold() if description else None
-
-
-def _key(line: BillLine) -> _Key | None:
-    """None when the line lacks a value without which it cannot be compared."""
-    description = None if line.code else _words(line.description)
-    if line.serviceDate is None or line.units is None or line.chargeCents is None:
-        return None
-    if not (line.code or description):
-        return None
-    modifiers = frozenset(m.upper() for m in line.modifiers or [])
-    return _Key(
-        line.code,
-        description,
-        line.serviceDate,
-        line.serviceTime,
-        line.units,
-        abs(line.chargeCents),
-        modifiers,
-    )
-
-
-def _finding(key: _Key, lines: list[BillLine], excess: int) -> Finding:
-    if key.code:
-        confidence = Confidence.high if key.time else Confidence.medium
+def _finding(match: Key, lines: list[BillLine], excess: int) -> Finding:
+    if match.code:
+        confidence = Confidence.high if match.time else Confidence.medium
     else:
-        confidence = Confidence.medium if key.time else Confidence.low
-    service = f"code {key.code}" if key.code else "the same description"
-    when = f"{key.day} at {key.time}" if key.time else f"{key.day}"
-    caveat = "" if key.time else " No service time is shown, so these may be separate services."
+        confidence = Confidence.medium if match.time else Confidence.low
+    service = f"code {match.code}" if match.code else "the same description"
+    when = f"{match.day} at {match.time}" if match.time else f"{match.day}"
+    caveat = "" if match.time else " No service time is shown, so these may be separate services."
     ids = [line.id for line in lines]
     return Finding(
         id=f"{CheckName.duplicate_charge}:{'+'.join(ids)}",
@@ -80,18 +54,18 @@ def _finding(key: _Key, lines: list[BillLine], excess: int) -> Finding:
             f"modifiers.{caveat}"
         ),
         lineIds=ids,
-        amountCents=key.cents * excess,
+        amountCents=match.cents * excess,
         evidence=[line.evidence for line in lines],
     )
 
 
-def _one_lacks_a_value(keys: list[_Key]) -> bool:
+def _one_lacks_a_value(keys: list[Key]) -> bool:
     """Whether lines differ only because a time or code is absent from some of them."""
-    times: defaultdict[_Key, set[str | None]] = defaultdict(set)
-    codes: defaultdict[_Key, set[str | None]] = defaultdict(set)
-    for key in keys:
-        times[replace(key, time=None)].add(key.time)
-        codes[replace(key, code=None, description=None)].add(key.code)
+    times: defaultdict[Key, set[str | None]] = defaultdict(set)
+    codes: defaultdict[Key, set[str | None]] = defaultdict(set)
+    for match in keys:
+        times[replace(match, time=None)].add(match.time)
+        codes[replace(match, code=None, description=None)].add(match.code)
     return any(None in seen and len(seen) > 1 for seen in [*times.values(), *codes.values()])
 
 
@@ -99,51 +73,47 @@ def check_duplicates(
     lines: list[BillLine], unclear: list[UnclearField] | None = None
 ) -> tuple[CheckRun, list[Finding]]:
     """`unclear` is what extraction could not read."""
-    paths = [field.path for field in unclear or []]
-    unread = {
-        lines[int(match[1])].id
-        for path in paths
-        if (match := _UNCLEAR_LINE.fullmatch(path)) and int(match[1]) < len(lines)
-    }
-    # A charge total that the lines do not add up to means a line may be missing.
-    omitted = any(path.startswith("/bill/lines/-") for path in paths) or any(
-        field.path == "/bill/totals/chargesCents" and field.value for field in unclear or []
-    )
-    keyed = [(key, line) for line in lines if line.id not in unread and (key := _key(line))]
+    values = unread_values([line.id for line in lines], unclear or [])
+    unread = {line_id for line_id, names in values.items() if names & _COMPARED}
+    omitted = rows_missing(unclear or [])
+    keyed = [(found, line) for line in lines if line.id not in unread and (found := key(line))]
     if not keyed:
-        run = CheckRun(
-            check=CheckName.duplicate_charge,
-            status=Status2.not_run,
-            reason="No line items could be compared",
-        )
-        return run, []
+        reason = "No line items could be compared"
+        return check_run(CheckName.duplicate_charge, [reason], ran=False), []
 
-    groups: defaultdict[_Key, list[BillLine]] = defaultdict(list)
-    reversals: defaultdict[_Key, int] = defaultdict(int)
-    for key, line in keyed:
+    groups: defaultdict[Key, list[BillLine]] = defaultdict(list)
+    reversed_charges: defaultdict[Key, int] = defaultdict(int)
+    for match, line in keyed:
         cents = line.chargeCents or 0
         if cents > 0:
-            groups[key].append(line)
+            groups[match].append(line)
         elif cents < 0:
-            reversals[replace(key, time=None)] += 1
+            reversed_charges[replace(match, time=None)] += 1
 
+    credits = reversals(lines, values)
+    # Also those with a value this check compares and could not read, such as the time.
+    doubtful = Reversals(
+        set(),
+        credits.unapplied
+        | {line.id: line for line in lines if line.id in unread and (line.chargeCents or 0) < 0},
+    )
     findings = []
-    for key, group in groups.items():
-        untimed = replace(key, time=None)
+    for match, group in groups.items():
+        untimed = replace(match, time=None)
         excess = len(group) - 1
-        used = min(reversals[untimed], excess)
-        reversals[untimed] -= used
+        used = min(reversed_charges[untimed], excess)
+        reversed_charges[untimed] -= used
         if excess > used:
-            findings.append(_finding(key, group, excess - used))
+            finding = _finding(match, group, excess - used)
+            if any(creditable_cents(line, doubtful, values) for line in group):
+                finding.confidence = Confidence.low
+                finding.explanation += " A credit that could not be matched may cancel one of them."
+            findings.append(finding)
 
     reasons = []
     if omitted or len(keyed) < len(lines):
         reasons.append("Some lines or values of the bill could not be read")
-    if _one_lacks_a_value([key for key, _ in keyed]):
+    if _one_lacks_a_value([match for match, _ in keyed]):
         reasons.append("Some similar lines could not be compared: a time or code is missing")
-    run = CheckRun(
-        check=CheckName.duplicate_charge,
-        status=Status2.partial if reasons else Status2.completed,
-        reason=". ".join(reasons) or None,
-    )
-    return run, findings
+    reasons += credit_reasons(credits)
+    return check_run(CheckName.duplicate_charge, reasons), findings

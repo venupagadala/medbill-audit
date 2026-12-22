@@ -55,9 +55,12 @@ type testAPI struct {
 	logs    *logBuffer
 	wakes   chan wakeCall
 	waker   *Waker
+	samples []Sample // shared with the handlers
+	results *results // the first sample's, taken out of samples
 }
 
 // newAPI serves the real handlers over a fresh database and a fake AI service.
+// Its samples have no results saved in advance, so creating a case queues a job.
 // ai, if given, decides how the fake answers a wake-up call.
 func newAPI(t *testing.T, ai ...http.HandlerFunc) *testAPI {
 	t.Helper()
@@ -89,6 +92,10 @@ func newAPI(t *testing.T, ai ...http.HandlerFunc) *testAPI {
 	samples, err := LoadSamples(root.FS())
 	if err != nil {
 		t.Fatal(err)
+	}
+	a.samples, a.results = samples, samples[0].results
+	for i := range samples {
+		samples[i].results = nil
 	}
 	a.handler = New(Config{
 		DB: db, Samples: samples, Documents: root.FS(), WebOrigin: webOrigin,
@@ -178,6 +185,8 @@ func TestLoadSamplesFails(t *testing.T) {
 	tests := map[string]fstest.MapFS{
 		"when there are none":     {},
 		"when a file is not JSON": {"x/sample.json": {Data: []byte("{")}},
+		"when results are incomplete": {"x/sample.json": {Data: []byte(`{"id":"x"}`)}, "x/bill.pdf": pdf,
+			"x/results.json": {Data: []byte(`{"status":"ready","extractions":[{"kind":"bill"}]}`)}},
 		"when a PDF is missing":   {"x/sample.json": sample, "x/bill.pdf": pdf},
 		"when a PDF has no pages": {"x/sample.json": sample, "x/bill.pdf": pdf, "x/eob.pdf": {Data: []byte("/Type /Pages")}},
 	}

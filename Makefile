@@ -2,6 +2,8 @@
 
 DB_PORT ?= 54329
 export DATABASE_URL ?= postgres://postgres:postgres@localhost:$(DB_PORT)/medbill?sslmode=disable
+# The AI service's own login, which has the limited medbill_ai role.
+export AI_DATABASE_URL ?= postgres://medbill_ai_local:local-ai-password-not-for-production@localhost:$(DB_PORT)/medbill?sslmode=disable
 GOOSE = cd services/api && go tool goose -dir migrations postgres "$(DATABASE_URL)"
 
 setup:
@@ -18,6 +20,7 @@ generate:
 	cd services/api && go tool oapi-codegen -config oapi-codegen.yaml ../../contracts/openapi.yaml
 	cd apps/web && pnpm exec openapi-typescript ../../contracts/openapi.yaml -o src/lib/api/schema.d.ts
 	uv run python -m medbill_data.render data/samples
+	uv run python -m medbill_ai.precompute data/samples
 
 # Regenerates everything and fails if that changes a file.
 check-generated:
@@ -36,6 +39,7 @@ db-reset:
 
 migrate: db-up
 	$(GOOSE) up
+	docker compose exec -T db psql -q -U postgres -d medbill -v ON_ERROR_STOP=1 < scripts/local-ai-login.sql
 
 # The three parts are independent, so they run at the same time.
 verify: check-generated migrate
@@ -60,8 +64,10 @@ dev-api:
 		SWEEP_SECRET=local-sweep-secret-not-for-production \
 		go run ./cmd/api
 
+# GEMINI_API_KEY is optional. Without it, columns that code cannot name stay unclear.
 dev-ai:
-	uv run uvicorn medbill_ai.main:app --reload --port 8081
+	SAMPLES_DIR=data/samples AI_WAKE_SECRET=local-wake-secret-not-for-production \
+		uv run python -m medbill_ai.main
 
 dev-web:
 	cd apps/web && API_URL=http://localhost:8080 pnpm dev
