@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from medbill_ai.table import TableText
+from medbill_ai.columns import TableText
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen.canvas import Canvas
 

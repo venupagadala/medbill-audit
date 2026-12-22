@@ -4,7 +4,7 @@ Files are handled in a child process, so that a slow or memory-hungry one can be
 stopped, and so that the parser's own warnings never reach our logs.
 
 Known limits: text covered by a shape or a picture painted over it, or cut off by a
-clipping path, is still read, so a hidden line inside a charge table would be sent.
+clipping path, is still read, so a hidden line inside a charge table would be read.
 """
 
 import io

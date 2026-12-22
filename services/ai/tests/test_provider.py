@@ -8,18 +8,19 @@ from typing import Any
 import pytest
 from ai_fakes import line, make_pdf, rows
 from medbill_ai import provider
+from medbill_ai.columns import TableText, question
 from medbill_ai.pdf import parse
 from medbill_ai.provider import DEFAULT_MODEL, Gemini, ProviderError, Transport
-from medbill_ai.table import TableText, prepare, question
+from medbill_ai.table import prepare
 
 
 @pytest.fixture(scope="module")
 def document() -> TableText:
     at = (40.0, 130.0, 220.0, 380.0, 460.0)
-    page = line(200, "Date", "Code", "Description", "Zorp", "Plimsy", at=at)
+    page = line(200, "Date", "Code", "Description", "Balance", "Standard rate", at=at)
     page += line(218, "2026-10-14", "DEMO-301", "Chest image", "$10.00", "$140.00", at=at)
     prepared = prepare(parse(make_pdf(rows("Patient: Jane Testperson") + page)))
-    ask = question(prepared, list(prepared.columns))
+    ask = question(prepared.columns, [r.cells for r in prepared.charges], list(prepared.columns))
     assert ask
     return ask[0]
 

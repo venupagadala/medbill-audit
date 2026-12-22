@@ -41,6 +41,13 @@ _PLAN = _labels(first=r"(?:health |insurance )?plan(?: name)?[ \t]*:|insurer[ \t
 _NOT_PROVIDER = re.compile(
     r"plan|mutual|assurance|insur|benefits|record|department|office|billing", re.IGNORECASE
 )
+_ABOUT_A_PERSON = re.compile(
+    r"\b(?:patient|member|resident|subscriber|insured|guarantor|dependent|beneficiary|holder"
+    r"|attention|name|mrs?|ms|dob|born)\b",
+    re.IGNORECASE,
+)
+# A label of the person's own number, not of the account or claim.
+_THEIRS = re.compile(r"(?:member|subscriber|insured|group|policy)(?:'?s)?\W*$", re.IGNORECASE)
 _PROVIDER_WORDS = re.compile(r"hospital|medical|clinic|health|center|centre", re.IGNORECASE)
 _PLAN_WORDS = re.compile(r"plan|mutual|assurance|insurance|insurer|benefits", re.IGNORECASE)
 _TITLE_WORDS = re.compile(
@@ -92,11 +99,26 @@ def _read[T](
     return _one(best), [value for values in seen.values() for value in values]
 
 
+def _theirs(rows: Rows, labels: re.Pattern[str]) -> Rows:
+    """The rows without the cells that label a number of the person's."""
+    result = []
+    for row in rows:
+        kept = []
+        for cell in row:
+            found = labels.search(cell.text)
+            before = cell.text[: found.start()] if found else ""
+            patient = found and re.search(r"(?i)patient\W*$", before) and found["second"]
+            if not (found and (_THEIRS.search(before) or patient)):
+                kept.append(cell)
+        result.append(kept)
+    return result
+
+
 def _name(value: str) -> str | None:
     plain = 0 < len(value.split()) <= NAME_WORDS and not any(
         c.isdigit() or c in f"$:{UNREADABLE}" for c in value
     )
-    return value if plain else None
+    return value if plain and not _ABOUT_A_PERSON.search(value) else None
 
 
 def _proper(text: str) -> bool:
@@ -106,17 +128,21 @@ def _proper(text: str) -> bool:
 
 def _organisation(
     rows: Rows,
+    above: Rows,
     labels: re.Pattern[str],
     words: re.Pattern[str],
     unlike: re.Pattern[str] | None = None,
 ) -> str | None:
-    """After its label, or else the only cell on the page that reads like one."""
-    value, seen = _read(rows, labels, _name)
-    if seen:
-        return value
+    """After its label on the same cell, or else the only one above the charges.
+
+    When the label is printed, nothing else is taken instead of its value.
+    """
+    values = [(value, inline) for _, value, inline in labelled(rows, labels)]
+    if any(labels.search(cell.text) for row in rows for cell in row):
+        return _one(value for value, inline in values if inline and _name(value))
     return _one(
         cell.text
-        for row in rows
+        for row in above
         for cell in row
         if _name(cell.text)
         and words.search(cell.text)
@@ -126,16 +152,19 @@ def _organisation(
     )
 
 
-def read_header(rows: Rows, *, month_first: bool) -> tuple[Header, list[str]]:
-    """The header, and every account and claim number seen, to keep out of the text."""
-    account, accounts = _read(rows, _ACCOUNT, _identifier)
-    claim, claims = _read(rows, _CLAIM, _identifier)
+def read_header(rows: Rows, above: Rows, *, month_first: bool) -> tuple[Header, list[str]]:
+    """The header, and every account and claim number seen, to keep out of the text.
+
+    `above` holds the lines over the first charge, where a name may stand unlabelled.
+    """
+    account, accounts = _read(_theirs(rows, _ACCOUNT), _ACCOUNT, _identifier)
+    claim, claims = _read(_theirs(rows, _CLAIM), _CLAIM, _identifier)
     statement, _ = _read(
         rows, _STATEMENT_DATE, lambda value: _one(dates(value, month_first=month_first))
     )
     header = Header(
-        provider=_organisation(rows, _PROVIDER, _PROVIDER_WORDS, _NOT_PROVIDER),
-        plan=_organisation(rows, _PLAN, _PLAN_WORDS),
+        provider=_organisation(rows, above, _PROVIDER, _PROVIDER_WORDS, _NOT_PROVIDER),
+        plan=_organisation(rows, above, _PLAN, _PLAN_WORDS),
         account=account,
         claim=claim,
         statement_date=statement,

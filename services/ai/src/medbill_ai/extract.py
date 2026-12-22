@@ -6,8 +6,9 @@ answer only names columns.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import permutations
 from typing import Any
 
 from medbill_contracts.models import (
@@ -22,13 +23,15 @@ from medbill_contracts.models import (
     UnclearField,
 )
 
+from medbill_ai.columns import Column, names, question
 from medbill_ai.provider import Provider
-from medbill_ai.table import Column, Prepared, Row, prepare_pdf, question
+from medbill_ai.table import Prepared, Row, prepare_pdf
 from medbill_ai.values import MONEY, cents_of, clock, dates
 
 BOX_PADDING = 2
 MAX_RESPONSE_CHARS = 10_000
 MAX_MODIFIERS = 4  # For one charge.
+MAX_IN_DOUBT = 6  # Amount columns whose meanings can still be checked against each other.
 MAX_UNCLEAR = 2000  # More than a readable document of a few hundred rows would leave.
 PLACEHOLDERS = ("[NAME]", "[ADDRESS]", "[DOB]", "[ID]", "[PHONE]", "[EMAIL]")
 
@@ -43,6 +46,8 @@ CAN_HOLD = {
     "amount": AMOUNTS,
     "text": ("description",),
 }
+# A heading that names the first of these also covers what is printed with it.
+ALSO = {"code": ("description",), "modifiers": ("code", "description"), "time": ("date",)}
 BILL_FIELDS = ("date", "time", "code", "modifiers", "description", "units", "billed")
 EOB_FIELDS = ("date", "description", "billed", "allowed", "planPaid", "owes")
 
@@ -95,70 +100,105 @@ class EobExtraction:
     model_used: bool = False
 
 
-def _usable(columns: dict[str, Column]) -> dict[str, Column]:
-    """Columns that may be read: of one about a person, only its amounts."""
-    return {key: c for key, c in columns.items() if c.kind == "amount" or not c.person}
-
-
 def _certain(columns: dict[str, Column]) -> dict[str, str]:
-    """Field to column, for what the page itself settles."""
-    usable = _usable(columns)
+    """Field to column key, for the columns of one table that their headings settle."""
     fields: dict[str, str] = {}
-    for kind in CAN_HOLD:
-        keys = [key for key, column in usable.items() if column.kind == kind]
-        if kind == "amount":
-            if len(keys) == 1:
-                fields["billed"] = keys[0]
-                continue
-            named = [usable[key].heading for key in keys]
-            fields |= {
-                str(name): key
-                for key, name in zip(keys, named, strict=True)
-                if name in AMOUNTS and named.count(name) == 1
-            }
-            continue
-        if kind == "text":
-            keys = [key for key in keys if usable[key].described]
-        elif len(keys) > 1:
-            keys = [key for key in keys if usable[key].heading == kind]
-        # Two-digit numbers under an unknown heading may be units or modifiers.
-        if len(keys) == 1 and not (usable[keys[0]].small and usable[keys[0]].heading != "units"):
-            fields["description" if kind == "text" else kind] = keys[0]
+    for name in dict.fromkeys(f for held in CAN_HOLD.values() for f in held):
+        could = {key: c for key, c in columns.items() if name in CAN_HOLD[c.kind]}
+        keys = [key for key, c in could.items() if name in names(c.title)]
+        if not keys:  # Printed with something else, or a shape of its own under a row.
+            keys = [
+                key
+                for key, c in could.items()
+                if set(ALSO.get(name, ())) & names(c.title)
+                or (c.continued and not c.title and c.kind == name != "units")
+            ]
+        if len(keys) == 1:
+            fields[name] = keys[0]
     return fields
 
 
-def _open(
-    columns: dict[str, Column], fields: dict[str, str], wanted: tuple[str, ...]
-) -> dict[str, set[str]]:
-    """Columns that may hold a wanted field that has no column yet."""
-    missing = set(wanted) - set(fields)
-    return {
-        key: could
-        for key, column in _usable(columns).items()
-        if key not in fields.values()
-        and (column.kind != "text" or column.title)
-        and (could := missing & set(CAN_HOLD[column.kind]))
-    }
+def _cents(row: Row, key: str | None) -> int | None:
+    return _money(row.cells.get(key, "")) if key else None
 
 
-def _answer(
-    reply: str, columns: dict[str, Column], numbers: dict[int, str], fields: dict[str, str]
+def _checks(
+    fields: dict[str, str], rows: list[Row], totals: dict[str, int]
+) -> Iterator[tuple[tuple[str, ...], bool, bool]]:
+    """(fields, holds, whether holding is evidence) for each relation that can be checked."""
+    for row in rows:
+        value = {name: _cents(row, fields.get(name)) for name in AMOUNTS}
+        size = {name: abs(cents) for name, cents in value.items() if cents is not None}
+        for part, whole in (
+            ("allowed", "billed"),
+            ("planPaid", "allowed"),
+            ("planPaid", "billed"),
+            ("owes", "billed"),
+            ("discount", "billed"),
+        ):
+            if part in size and whole in size:
+                yield (part, whole), size[part] <= size[whole], False
+        if {"allowed", "planPaid", "owes"} <= size.keys():
+            used = ("allowed", "planPaid", "owes")
+            yield used, size["allowed"] == size["planPaid"] + size["owes"], True
+        if {"billed", "discount", "allowed"} <= size.keys():
+            used = ("billed", "discount", "allowed")
+            yield used, size["billed"] - size["discount"] == size["allowed"], True
+    for name, total in totals.items():
+        printed = [_cents(row, fields.get(name)) for row in rows]
+        if None not in printed:
+            yield (name,), sum(c for c in printed if c is not None) == total, True
+
+
+def _supported(
+    fields: dict[str, str], doubted: set[str], rows: list[Row], totals: dict[str, int]
+) -> bool:
+    """Whether nothing contradicts the fields and each doubted one is borne out.
+
+    A charge is also borne out by being no less than an allowed amount that is.
+    """
+    borne: set[str] = set()
+    checked: set[tuple[str, ...]] = set()
+    for used, holds, evidence in _checks(fields, rows, totals):
+        if not holds:
+            return False
+        checked.add(used)
+        if evidence:
+            borne.update(used)
+    if ("allowed", "billed") in checked and "allowed" in borne | (fields.keys() - doubted):
+        borne.add("billed")
+    return doubted <= borne
+
+
+def _verified(
+    named: dict[str, str],
+    certain: dict[str, str],
+    doubtful: list[str],
+    rows: list[Row],
+    totals: dict[str, int],
 ) -> dict[str, str]:
-    """The fields a reply names for the columns asked about, keeping what holds together."""
+    """The model's amount columns, if printed amounts support them and no others as well."""
+    proposed = {name: key for name, key in named.items() if name in AMOUNTS}
+    others = {name: key for name, key in named.items() if name not in AMOUNTS}
+    if not proposed or len(doubtful) > MAX_IN_DOUBT:
+        return others
+    fitting = [
+        keys
+        for keys in permutations(doubtful, len(proposed))
+        if _supported(certain | dict(zip(proposed, keys, strict=True)), set(proposed), rows, totals)
+    ]
+    return named if fitting == [tuple(proposed.values())] else others
+
+
+def _answer(reply: str, numbers: dict[int, str]) -> list[tuple[str, str]]:
+    """(column key, field) for what a reply says without contradicting itself."""
     try:
         items = json.loads(reply)["columns"] if len(reply) <= MAX_RESPONSE_CHARS else []
         answers = [(int(item["column"]), str(item["field"])) for item in items]
     except (ValueError, LookupError, TypeError, RecursionError, OverflowError):
-        return {}
-    result = {}
-    for number, name in answers:
-        # A column or a field named twice is a contradiction.
-        once = [a for a, _ in answers].count(number) == 1
-        once = once and [b for _, b in answers].count(name) == 1
-        key = numbers.get(number)
-        if once and key and name not in fields and name in CAN_HOLD[columns[key].kind]:
-            result[name] = key
-    return result
+        return []
+    once = [n for n, _ in answers]
+    return [(numbers[n], f) for n, f in answers if n in numbers and once.count(n) == 1]
 
 
 class _Reader:
@@ -175,17 +215,52 @@ class _Reader:
         self.kind = kind
         self.prepared = prepared
         self.unclear: list[UnclearField] = []
-        self.fields = _certain(prepared.columns)
         self.model_used = False
-        asked = _open(prepared.columns, self.fields, wanted)
-        ask = question(prepared, list(asked)) if asked and provider else None
+        tables: dict[int, dict[str, Column]] = {row.table: {} for row in prepared.charges}
+        for key, column in prepared.columns.items():
+            tables[int(key.split(".")[0])][key] = column
+        self.fields = {table: _certain(columns) for table, columns in tables.items()}
+        doubtful = {
+            table: [key for key in columns if key not in self.fields[table].values()]
+            for table, columns in tables.items()
+        }
+        asked = [
+            key
+            for table, keys in doubtful.items()
+            for key in keys
+            if set(CAN_HOLD[prepared.columns[key].kind]) & set(wanted) - set(self.fields[table])
+        ]
+        cells = [row.cells for row in prepared.charges]
+        ask = question(prepared.columns, cells, asked) if asked and provider else None
         if ask and provider:
             self.model_used = True
             text, numbers = ask
             reply = provider.complete(INSTRUCTIONS.format(document=document), text, SCHEMA)
-            self.fields |= _answer(reply, prepared.columns, numbers, self.fields)
-        # Fields that some column may hold, but which one is not known.
-        self.unsure = set().union(*_open(prepared.columns, self.fields, wanted).values())
+            said = _answer(reply, numbers)
+            for table, certain in self.fields.items():
+                mine = [(key, name) for key, name in said if key in tables[table]]
+                given = [name for _, name in mine]
+                named = {
+                    name: key
+                    for key, name in mine
+                    if given.count(name) == 1
+                    and name not in certain
+                    and name in CAN_HOLD[prepared.columns[key].kind]
+                }
+                rows = [row for row in prepared.charges if row.table == table]
+                certain |= _verified(
+                    named,
+                    certain,
+                    [k for k in doubtful[table] if prepared.columns[k].kind == "amount"],
+                    rows,
+                    self.totals() if len(tables) == 1 else {},
+                )
+
+    def totals(self) -> dict[str, int]:
+        """The printed totals that the lines of one column must add up to."""
+        kinds = {"patientDue": "owes"} if self.kind == DocumentKind.eob else {"charges": "billed"}
+        found = {name: self.prepared.totals.get(kind) for kind, name in kinds.items()}
+        return {n: cents for n, t in found.items() if t and (cents := _money(t.value)) is not None}
 
     def flag(
         self, path: str, reason: str, value: str | None = None, at: Evidence | None = None
@@ -216,12 +291,22 @@ class _Reader:
         optional: bool = False,
     ) -> T | None:
         """What the row's own cell prints, or None with the reason recorded."""
-        key = self.fields.get(name)
+        fields = self.fields[row.table]
+        key = fields.get(name)
         cell = row.cells.get(key) if key else None
+        if name == "date" and cell is None:
+            cell = row.day
+        # A filled column that no field has taken may hold this, or a part of it.
+        stray = any(
+            name in CAN_HOLD[self.prepared.columns[k].kind]
+            and (key is None or name == "modifiers" or not self.prepared.columns[k].title)
+            for k in row.cells
+            if k not in fields.values()
+        )
         found = None
-        if name in row.unread:
+        if name in row.unread or (name in AMOUNTS and "amount" in row.unread):
             reason = "A printed value could not be read with certainty"
-        elif name in self.unsure:
+        elif stray:
             reason = "Which column holds this is not certain"
         elif cell is None:
             if optional:

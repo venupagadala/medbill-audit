@@ -2,9 +2,10 @@
 
 import pytest
 from ai_fakes import ITEM, Text, cells, charges, make_pdf, rows
+from medbill_ai.columns import TableText
 from medbill_ai.extract import extract_bill
 from medbill_ai.pdf import parse
-from medbill_ai.table import Prepared, TableText, prepare
+from medbill_ai.table import Prepared, prepare
 
 
 def prepared(*pages: list[Text]) -> Prepared:
@@ -213,3 +214,57 @@ def test_a_street_word_alone_does_not_hide_an_organisation() -> None:
     page = rows("Jane Testperson", "12 Sample Court", "Springfield, IL 62704")
     page += rows(*[""] * 5, "Sample Ridge Medical Center")
     assert prepared(page + charges(ITEM)).header.provider == "Sample Ridge Medical Center"
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "Member reference: QX-5521",
+        "Patient reference number: QX-5521",
+        "Subscriber reference no. QX-5521",
+        "Member account: QX-5521",
+        "Group reference: QX-5521",
+        "Account: 123-45-6789",
+    ],
+)
+def test_a_number_of_the_person_is_no_account(printed: str) -> None:
+    assert prepared(rows(printed) + charges(ITEM, top=300)).header.account is None
+
+
+def test_a_number_printed_as_a_member_id_is_no_account() -> None:
+    page = rows("Member ID: QX-5521", "Account: QX-5521")
+    assert prepared(page + charges(ITEM, top=300)).header.account is None
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        rows("Care Center Resident Alda Quorn"),
+        rows("Alda Quorn Health Plan Member"),
+        rows("Plan:", "Alda Quorn"),
+        rows("Provider:", "Alda Quorn"),
+    ],
+    ids=["resident", "plan member", "empty plan label", "empty provider label"],
+)
+def test_a_persons_name_is_not_a_provider_or_a_plan(page: list[Text]) -> None:
+    header = prepared(page + charges(ITEM, top=300)).header
+    assert header.provider is None and header.plan is None
+
+
+def test_a_service_or_a_heading_is_not_a_provider_or_a_plan() -> None:
+    page = charges(("2026-10-14", "DEMO-301", "Home Health Visit", "1", "$5.00"))
+    page += cells(300, "Date", "Code", "Description", "Qty", "Plan Paid")
+    header = prepared(page).header
+    assert header.provider is None and header.plan is None
+
+
+def test_a_column_of_who_care_was_for_is_not_a_description() -> None:
+    at = (40.0, 130.0, 300.0, 450.0)
+    page: list[Text] = []
+    for y, values in (
+        (200, ("Date", "Code", "Care for", "Amount")),
+        (218, ("2026-10-14", "DEMO-301", "Alda", "$5.00")),
+    ):
+        page += [(x, y, v) for x, v in zip(at, values, strict=True)]
+    result = extract_bill(make_pdf(page))
+    assert result.bill and result.bill.lines[0].description is None
