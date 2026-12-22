@@ -23,6 +23,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from medbill_ai.jobs import WrongRole
 from medbill_ai.provider import Gemini, ProviderError
+from medbill_ai.server import RequestDeadline
 from medbill_ai.worker import Worker
 
 MIN_SECRET_LENGTH = 32
@@ -144,7 +145,13 @@ def serve(settings: Settings, worker: Worker) -> None:
         sys.exit("ai stopped: AI_DATABASE_URL must use a login with only the medbill_ai role")
     app = create_app(settings.wake_secret, worker)
     # The access log would write whatever a stranger puts in an address.
-    uvicorn.run(app, host="0.0.0.0", port=settings.port, access_log=False)  # noqa: S104
+    uvicorn.run(
+        app,
+        host="0.0.0.0",  # noqa: S104
+        port=settings.port,
+        access_log=False,
+        http=RequestDeadline,  # noqa: S104
+    )
 
 
 def main() -> None:

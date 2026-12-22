@@ -13,6 +13,7 @@ from medbill_ai.main import (
     SettingsError,
     create_app,
 )
+from medbill_ai.server import RequestDeadline
 from medbill_ai.worker import Worker
 from psycopg.conninfo import make_conninfo
 
@@ -238,3 +239,13 @@ def test_the_login_must_belong_to_medbill_ai_alone(
             pytest.fail("The login was accepted")
     finally:
         db.run(f"DROP ROLE {login}")
+
+
+def test_the_service_limits_how_long_a_request_may_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    options: dict[str, Any] = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **given: options.update(given))
+    monkeypatch.setattr(Worker, "check_database", lambda self: None)
+    for name, value in LOCAL.items():
+        monkeypatch.setenv(name, value)
+    main.main()
+    assert options["http"] is RequestDeadline
