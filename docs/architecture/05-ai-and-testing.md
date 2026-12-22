@@ -7,7 +7,7 @@
 1. Read words and their positions from the PDF. Scanned pages go through OCR first.
 2. Code splits the charge table into cells and works out what each column holds, from its heading and from its contents: dates, times, codes, whole numbers or amounts. Totals and header values are read from their labels.
 3. **If code recognises every column, no model is called.** Nothing leaves the service.
-4. If some columns are unclear, a model is asked once which field each one holds. It sees masked heading words, the kind of value in each column and comparisons between columns, never a value from the document. Its answer is one field from a fixed list, or "unknown". Code checks the answer against every row. See [security](07-security.md#rules).
+4. If some columns are unclear, a model is asked once which field each one holds. It sees heading words from a fixed list of billing terms, the kind of value in each column and comparisons between columns, never a value from the document. Its answer is one field from a fixed list, or "unknown". Code keeps the answer only when the printed amounts support it. See [security](07-security.md#rules).
 5. Code reads every value from its cell, so each one has an exact position to highlight. The model never copies or writes a value. A text value that contains a personal detail is left out and marked unclear.
 6. Anything still unclear goes to the user for confirmation.
 
