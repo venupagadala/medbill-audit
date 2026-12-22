@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { money } from "../src/lib/words";
 import { API_URL, WEB_URL } from "../playwright.config";
 import { answer, DESKTOP, game, HEADLINE, lines, openButtons } from "./home-page";
-import { bill, eob, findings } from "./sample-results";
+import { bill, eob, findings, saved, source } from "./sample-results";
 import { expect, expectAccessible, PHONE, sampleButton, test } from "./support";
 
 const codes: { codes: { code: string; referencePriceCents: number | null }[] } = JSON.parse(
@@ -219,12 +219,72 @@ test("the bill repeats sample er-001, its marks and its amounts in question", as
   });
   expect(await markedRows(page)).toEqual(marks);
 
-  for (const { check, amountCents } of findings) {
+  for (const { check, amountCents, confidence } of saved.findings) {
     await lines(page).nth(marks.indexOf(MARK[check])).click();
-    await expect(answer(page).getByRole("definition").first()).toHaveText(
+    await expect(answer(page).getByRole("definition")).toHaveText([
       amountCents === undefined ? "Not known" : money(amountCents),
-    );
+      new RegExp(`^${confidence}$`, "i"),
+    ]);
   }
+});
+
+test("How it works shows the IV fluid line and its note as the sample has them", async ({ page }) => {
+  await page.goto(WEB_URL);
+  const line = source.bill.lines.find(({ code }) => code === "DEMO-401")!;
+  const how = page.locator("#how");
+  await expect(how.locator(".printed span:not(.nb)")).toHaveText([
+    line.serviceTime!,
+    line.code!,
+    line.description!,
+    money(line.chargeCents!),
+  ]);
+  await expect(how.locator(".fields dd")).toHaveText([
+    line.serviceDate!,
+    line.serviceTime!,
+    line.code!,
+    line.description!,
+    String(line.units),
+    money(line.chargeCents!),
+    "Bill, page 1",
+  ]);
+
+  const flags = (check: string) => saved.findings.find((finding) => finding.check === check)!.lineIds;
+  const answered = (check: string) => (flags(check).includes(line.id) ? "Yes" : "No");
+  expect(flags("eob_mismatch")).toEqual([]);
+  await expect(how.locator(".tests li").locator("b")).toHaveText([
+    "Is it listed twice?",
+    "Does the insurance agree?",
+    "Is the price far above the reference?",
+    "Does another code already include it?",
+  ]);
+  const answers = await how
+    .locator(".tests li")
+    .evaluateAll((items) =>
+      items.map((item) =>
+        Array.from(item.childNodes)
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent)
+          .join("")
+          .trim(),
+      ),
+    );
+  expect(answers).toEqual([
+    answered("duplicate_charge"),
+    // The check compares the totals, so it answers with its mark.
+    `See mark ${MARK.eob_mismatch}`,
+    answered("high_price"),
+    answered("code_conflict"),
+  ]);
+  expect(source.bill.lines.filter(({ code }) => code === line.code)).toHaveLength(1);
+
+  const found = saved.findings.find(({ lineIds }) => lineIds.includes(line.id))!;
+  const note = how.locator(".mini-note");
+  await expect(note.locator("b")).toHaveText(found.title);
+  await expect(note.locator("p")).toHaveText(found.explanation);
+  await expect(note.locator("dd")).toHaveText([
+    found.amountCents === undefined ? "Amount not known" : money(found.amountCents),
+    new RegExp(`^${found.confidence}\\.`, "i"),
+  ]);
 });
 
 test("the amounts beside the bill come from the statement and the reference prices", async ({ page }) => {
@@ -319,13 +379,14 @@ test("the page says what happens to data, what the app cannot do and what is onl
   for (const text of [
     "No account and no upload",
     "What you open is deleted after 7 days. Until then, a closed tab may be reopened in this browser",
-    "does not take a patient’s name, address, birth date or member number from a document, and does not store or log them",
+    "The app is built to leave out a patient’s name, address, birth date and member number. On an unusual bill it could miss one, which is one more reason why it does not take real bills yet.",
     "Stays in the app: every value on the bill",
     "only if a column is unclear, and only a description of the table’s columns",
   ]) {
     await expect(privacy).toContainText(text);
   }
   await expect(page.getByText(/only this (browser )?tab/i)).toHaveCount(0);
+  await expect(page.getByText(/(does|will) not (store|log)|never (takes|stores|logs)/i)).toHaveCount(0);
   const limits = page.getByRole("region", { name: "What it can and cannot do" });
   for (const text of [
     "Prove that a charge is wrong, or that an unmarked bill is right",

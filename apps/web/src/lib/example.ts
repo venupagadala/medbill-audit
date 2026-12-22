@@ -103,3 +103,6 @@ export const NOT_MARKED: Record<string, { title: string; text: string }> = {
     text: "There is no reference price for supplies, so the app cannot say whether this price is high.",
   },
 };
+
+/** The note of the opened sample about the IV fluid line, in the words of its saved results. */
+export const HIGH_PRICE_NOTE = `Code ${ivFirst.code} is charged ${money(ivFirst.cents)} for 1 unit. That is more than ${HIGH_PRICE_TIMES} times the reference price of ${money(REFERENCE_CENTS.ivFirstHour)}. A high price is not proof of an error, but you can ask the hospital to explain it.`;

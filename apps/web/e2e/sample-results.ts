@@ -10,6 +10,9 @@ function readSample<T>(file: string): T {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+/** What the app's own checks found, as the opened sample shows it. */
+export const saved = readSample<{ audit: Schemas["AuditResult"] }>("results.json").audit;
+export const source = readSample<{ bill: Schemas["Bill"] }>("source.json");
 export const bill = readSample<Schemas["Bill"]>("bill.json");
 export const eob = readSample<Schemas["Eob"]>("eob.json");
 const expected = readSample<{

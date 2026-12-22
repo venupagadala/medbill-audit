@@ -10,8 +10,8 @@ const FACTS = [
     "What you open is deleted after 7 days. Until then, a closed tab may be reopened in this browser, so take care on a shared computer.",
   ],
   [
-    "Patient details are left out",
-    "The app does not take a patient’s name, address, birth date or member number from a document, and does not store or log them.",
+    "Patient details",
+    "The app is built to leave out a patient’s name, address, birth date and member number. On an unusual bill it could miss one, which is one more reason why it does not take real bills yet.",
   ],
   [
     "Built with care, not ready for real bills",

@@ -1,4 +1,4 @@
-import { BILL_LINES, BILL_TOTALS, EOB_TOTALS, HIGH_PRICE_TIMES, NOTES, REFERENCE_CENTS } from "@/lib/example";
+import { BILL_LINES, BILL_TOTALS, EOB_TOTALS, HIGH_PRICE_NOTE, HIGH_PRICE_TIMES, NOTES, REFERENCE_CENTS } from "@/lib/example";
 import { CHECKS, CONFIDENCE, money } from "@/lib/words";
 import { CmsLink } from "./cms-link";
 import { whole } from "./whole";
@@ -154,7 +154,7 @@ export function HowItWorks() {
                 <span className="badge">3</span>
                 <div>
                   <b>{CHECKS.high_price.finding}</b>
-                  <p>{whole(NOTES[2].text)}</p>
+                  <p>{whole(HIGH_PRICE_NOTE)}</p>
                   <dl>
                     <dt>In question</dt>
                     <dd>Amount not known</dd>
