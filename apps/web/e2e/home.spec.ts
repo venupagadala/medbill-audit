@@ -1,13 +1,13 @@
-import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import { SAMPLE_AREA_ID } from "../src/lib/focus";
 import { money } from "../src/lib/words";
 import {
   API_URL,
-  UNUSED_API_PORT,
   WEB_URL,
   WEB_WITH_WAKING_API_URL,
-  WEB_WITHOUT_API_URL,
 } from "../playwright.config";
 import { bill } from "./sample-results";
 import {
@@ -35,6 +35,34 @@ const kind = (page: Page, name: string) => page.getByRole("radio", { name, exact
 /** A kind is pressed on its label; the radio button itself is not visible. */
 const choose = (page: Page, name: string) => page.locator("label.kind", { hasText: name }).click();
 const openButton = (page: Page) => page.getByRole("button", { name: /^Check this sample bill/ });
+
+/**
+ * A web server and an API of one test's own, on ports the system picks. The
+ * test can take that API up and down without another test seeing it.
+ */
+async function startWebWithApi(answer: RequestListener) {
+  const api = createServer(answer);
+  await new Promise<void>((resolve) => api.listen(0, resolve));
+  const web = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start", "--port", "0"], {
+    env: { ...process.env, API_URL: `http://localhost:${(api.address() as AddressInfo).port}` },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const stop = () => {
+    web.kill();
+    api.closeAllConnections();
+    api.close();
+  };
+  const url = await new Promise<string>((resolve, reject) => {
+    let output = "";
+    web.stdout.on("data", (chunk) => {
+      output += chunk;
+      const [found] = /http:\/\/localhost:\d+/.exec(output) ?? [];
+      if (found && output.includes("Ready")) resolve(found);
+    });
+    web.on("exit", () => reject(new Error(`The web server stopped: ${output}`)));
+  });
+  return { url, stop };
+}
 
 /** The marked lines of the example that are highlighted as chosen, by their text. */
 function chosenLines(page: Page) {
@@ -104,6 +132,8 @@ test("choosing a kind highlights only its lines and shows only its note", async 
 test("pressing a marked line chooses its kind without moving the page", async ({ page }) => {
   await page.setViewportSize(PHONE);
   await page.goto(WEB_URL);
+  // The list moves the page when it arrives.
+  await expect(openButton(page)).toBeVisible();
   const table = page.getByRole("table", { name: "Lines of a fictional hospital bill" });
   await expect(table.getByRole("row", { name: /^1 ?, marked: .*Chest image, two views/ })).toHaveCount(2);
   for (const [text, name] of [
@@ -113,14 +143,35 @@ test("pressing a marked line chooses its kind without moving the page", async ({
     ["Chest image, two views", "Duplicate charge"],
   ]) {
     const line = page.locator(".example-paper .marked", { hasText: text }).first();
-    await line.scrollIntoViewIfNeeded();
+    // At the bottom of the window, so that the kinds are out of sight below it.
+    await line.evaluate((element) => element.scrollIntoView({ block: "end" }));
+    await expect(kind(page, name)).not.toBeInViewport();
     const before = await page.evaluate(() => scrollY);
     // The label of the mark covers the line, so this is what a finger would hit.
     await line.click({ position: { x: 150, y: 8 } });
     await expect(kind(page, name)).toBeChecked();
-    // The browser may still round the scroll above by one pixel.
-    expect(Math.abs((await page.evaluate(() => scrollY)) - before)).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => scrollY)).toBe(before);
   }
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: PHONE });
+
+  test("tapping a marked line chooses its kind without moving the page", async ({ page }) => {
+    await page.goto(WEB_URL);
+    await expect(openButton(page)).toBeVisible();
+    for (const [text, name] of [
+      ["IV fluid, first hour", "High price"],
+      ["Single electrolyte test", "Code conflict"],
+    ]) {
+      const line = page.locator(".example-paper .marked", { hasText: text });
+      await line.evaluate((element) => element.scrollIntoView({ block: "end" }));
+      const before = await page.evaluate(() => scrollY);
+      await line.tap({ position: { x: 150, y: 8 } });
+      await expect(kind(page, name)).toBeChecked();
+      expect(await page.evaluate(() => scrollY)).toBe(before);
+    }
+  });
 });
 
 test("the example repeats sample er-001", async ({ page }) => {
@@ -169,6 +220,8 @@ test("the page says what happens next and what the app cannot do", async ({ page
   await expect(page.getByText(/only this (browser )?tab/i)).toHaveCount(0);
   await expect(page.getByText("are fictional. This is not medical or legal advice")).toBeVisible();
 
+  // Until the list has arrived there is no button to reach.
+  await expect(openButton(page)).toBeVisible();
   await page.getByRole("link", { name: "Go to the sample bill" }).click();
   await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
   await page.keyboard.press("Tab");
@@ -186,6 +239,7 @@ test("each kind can be chosen and the sample opened with the keyboard alone", as
     if (index > 0) await page.keyboard.press("ArrowDown");
     await expect(kind(page, name)).toBeFocused();
     await expect(kind(page, name)).toBeChecked();
+    await expect(page.locator("label.kind", { hasText: name })).toBeInViewport();
   }
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Go to the sample bill" })).toBeFocused();
@@ -266,8 +320,13 @@ test("a first visitor learns why the sample takes long", async ({ page }) => {
   await page.goto(WEB_WITH_WAKING_API_URL, { waitUntil: "commit" });
   await expect(page.getByText("Loading the sample bill…")).toBeVisible();
   await expect(page.getByText("may be waking up")).toBeHidden();
+  await page.getByRole("link", { name: "Go to the sample bill" }).click();
   await expectWakingNotice(page);
   await expect(page.getByRole("button", { name: /Second sample/ })).toBeVisible({ timeout: 15_000 });
+  // The list arrived under the visitor, who keeps their place.
+  await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: /First sample/ })).toBeFocused();
 });
 
 test("only one sample can be opened at a time", async ({ page }) => {
@@ -287,27 +346,13 @@ test("only one sample can be opened at a time", async ({ page }) => {
 });
 
 test("a visitor is told when the sample cannot be loaded, and can try again", async ({ page }) => {
-  await page.goto(WEB_WITHOUT_API_URL);
-  const message = page.getByRole("alert").filter({ hasText: "The sample bill could not be loaded" });
-  const tryAgain = page.getByRole("button", { name: "Try again" });
-  await expect(message).toBeVisible();
-  await expect(page).toHaveTitle(TITLE);
-  await choose(page, "High price");
-  await expect(page.getByRole("heading", { level: 3 })).toHaveText(["The first hour of IV fluid has a high price"]);
-  await expectAccessible(page);
-
-  // Still down.
-  const answer = page.waitForResponse((response) => response.url().startsWith(WEB_WITHOUT_API_URL));
-  await tryAgain.click();
-  await (await answer).finished();
-  await expect(message).toBeVisible();
-  await expect(page).toHaveTitle(TITLE);
-
-  // The service comes up, and is slow about its first answer.
+  let isUp = false;
   let answerNow = () => {};
   const held = new Promise<void>((resolve) => (answerNow = resolve));
-  const api = createServer((request, response) => {
-    if (request.url !== "/v1/samples") return void response.writeHead(404).end();
+  const web = await startWebWithApi((request, response) => {
+    // Down: the connection drops without an answer.
+    if (!isUp) return void request.socket.destroy();
+    // Up, and slow about its first answer.
     void held.then(() => {
       response.setHeader("Content-Type", "application/json");
       response.end(
@@ -315,8 +360,24 @@ test("a visitor is told when the sample cannot be loaded, and can try again", as
       );
     });
   });
-  await new Promise<void>((resolve) => api.listen(UNUSED_API_PORT, resolve));
   try {
+    await page.goto(web.url);
+    const message = page.getByRole("alert").filter({ hasText: "The sample bill could not be loaded" });
+    const tryAgain = page.getByRole("button", { name: "Try again" });
+    await expect(message).toBeVisible();
+    await expect(page).toHaveTitle(TITLE);
+    await choose(page, "High price");
+    await expect(page.getByRole("heading", { level: 3 })).toHaveText(["The first hour of IV fluid has a high price"]);
+    await expectAccessible(page);
+
+    // Still down.
+    const answer = page.waitForResponse((response) => response.url().startsWith(web.url));
+    await tryAgain.click();
+    await (await answer).finished();
+    await expect(message).toBeVisible();
+    await expect(page).toHaveTitle(TITLE);
+
+    isUp = true;
     await tryAgain.click();
     await expect(page.locator(`#${SAMPLE_AREA_ID}`)).toBeFocused();
     await expect(page.getByRole("status").filter({ hasText: "Loading the sample bill…" })).toBeVisible();
@@ -327,8 +388,7 @@ test("a visitor is told when the sample cannot be loaded, and can try again", as
     await expect(page.getByRole("status").filter({ hasText: "Late sample" })).toHaveCount(1);
     await expect(message).toBeHidden();
   } finally {
-    api.closeAllConnections();
-    api.close();
+    web.stop();
   }
 });
 

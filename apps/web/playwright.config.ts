@@ -1,21 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Uses six ports in a row. Set E2E_PORT to run several checkouts at once.
+// Uses five ports in a row. Set E2E_PORT to run several checkouts at once.
 const WEB_PORT = Number(process.env.E2E_PORT ?? 13000);
-const WEB_WITHOUT_API_PORT = WEB_PORT + 1;
-const API_PORT = WEB_PORT + 2;
-const UNUSED_PORT = WEB_PORT + 3;
-const WEB_WITH_WAKING_API_PORT = WEB_PORT + 4;
-const WAKING_API_PORT = WEB_PORT + 5;
+const API_PORT = WEB_PORT + 1;
+const UNUSED_PORT = WEB_PORT + 2;
+const WEB_WITH_WAKING_API_PORT = WEB_PORT + 3;
+const WAKING_API_PORT = WEB_PORT + 4;
 // The database is the one from `make migrate`. The value is local only.
 export const DATABASE_URL =
   process.env.DATABASE_URL ??
   "postgres://postgres:postgres@localhost:54329/medbill?sslmode=disable";
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const API_URL = `http://localhost:${API_PORT}`;
-/** Nothing listens here, unless a test puts something there. */
-export const UNUSED_API_PORT = UNUSED_PORT;
-export const WEB_WITHOUT_API_URL = `http://localhost:${WEB_WITHOUT_API_PORT}`;
 export const WEB_WITH_WAKING_API_URL = `http://localhost:${WEB_WITH_WAKING_API_PORT}`;
 
 export default defineConfig({
@@ -42,11 +38,6 @@ export default defineConfig({
       command: `pnpm start --port ${WEB_PORT}`,
       env: { API_URL },
       url: WEB_URL,
-    },
-    {
-      command: `pnpm start --port ${WEB_WITHOUT_API_PORT}`,
-      env: { API_URL: `http://localhost:${UNUSED_PORT}` },
-      port: WEB_WITHOUT_API_PORT,
     },
     {
       command: "node e2e/waking-api.mjs",

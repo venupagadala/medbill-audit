@@ -736,6 +736,17 @@
   }
 }
 
+/*
+ * Pressing a marked line or a kind focuses its radio button, and the browser
+ * then scrolls to it. Fixed to the window, it has nowhere to be scrolled to.
+ * Outside the layers, so that it wins over the class that hides it.
+ */
+.example:has(.example-paper:hover, .kind:hover) .kind input {
+  position: fixed;
+  top: 0;
+  left: 0;
+}
+
 /* pdf.js places real text over the picture of a page and sets the variables. */
 .text-layer {
   position: absolute;
