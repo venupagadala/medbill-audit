@@ -89,3 +89,9 @@ def test_omitted_rows_make_the_check_partial_and_no_lines_not_run() -> None:
     assert partial.status == "partial" and partial.reason
     skipped, _ = check_duplicates([])
     assert skipped.status == "not_run" and skipped.reason
+
+
+def test_an_unread_value_that_is_not_compared_keeps_the_match() -> None:
+    unclear = [UnclearField(path="/bill/lines/0/description", reason="unreadable")]
+    run, findings = check_duplicates([line(1, description=None), line(2)], unclear)
+    assert run.status == "completed" and len(findings) == 1

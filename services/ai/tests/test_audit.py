@@ -95,3 +95,15 @@ def test_the_score_command_fails_on_a_miss(tmp_path: Path) -> None:
         planted = {"check": "high_price", "lineIds": ["bill-99"]}
         key.write_text(json.dumps({"findings": [planted], "mustNotFlag": []}))
     assert score.main([str(tmp_path / "test")]) == 1
+
+
+def test_flagging_a_valid_case_is_counted_and_fails_the_command(tmp_path: Path) -> None:
+    generate(tmp_path, "test", 8, 7)
+    for path in (tmp_path / "test").glob("*/expected.json"):
+        answers = json.loads(path.read_bytes())
+        answers["mustNotFlag"] = answers["findings"]
+        path.write_text(json.dumps(answers))
+    _, totals = score.score(tmp_path / "test")
+    assert totals["high_price"]["must_not_flag_hit"] > 0
+    assert not totals["high_price"]["missed"] + totals["high_price"]["false_alarms"]
+    assert score.main([str(tmp_path / "test")]) == 1
