@@ -5,6 +5,10 @@ const WEB_PORT = Number(process.env.E2E_PORT ?? 13000);
 const WEB_WITHOUT_API_PORT = WEB_PORT + 1;
 const API_PORT = WEB_PORT + 2;
 const UNUSED_PORT = WEB_PORT + 3;
+// The database is the one from `make migrate`. The value is local only.
+export const DATABASE_URL =
+  process.env.DATABASE_URL ??
+  "postgres://postgres:postgres@localhost:54329/medbill?sslmode=disable";
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const WEB_WITHOUT_API_URL = `http://localhost:${WEB_WITHOUT_API_PORT}`;
 
@@ -16,13 +20,11 @@ export default defineConfig({
     {
       command: "go run ./cmd/api",
       cwd: "../../services/api",
-      // Local values only. The database is the one from `make migrate`.
+      // Local values only.
       env: {
         PORT: String(API_PORT),
         SAMPLES_DIR: "../../data/samples",
-        DATABASE_URL:
-          process.env.DATABASE_URL ??
-          "postgres://postgres:postgres@localhost:54329/medbill?sslmode=disable",
+        DATABASE_URL,
         WEB_ORIGIN: WEB_URL,
         AI_URL: `http://localhost:${UNUSED_PORT}`,
         AI_WAKE_SECRET: "local-wake-secret-not-for-production",
