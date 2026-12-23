@@ -29,6 +29,7 @@ const (
 	maxDBConns       = 5
 	statementTimeout = "5s"
 	shutdownTimeout  = 10 * time.Second
+	startupTimeout   = 15 * time.Second
 	minSecretLength  = 32
 	// Limits on new sessions when hosted. The total also bounds how much visitors
 	// can store: sessions last 7 days and the free database holds 500 MB.
@@ -78,9 +79,18 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	if hosted {
+		checkLoginOnConnect(config)
+	}
 	db, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return err
+	}
+	if hosted {
+		if err := checkDatabase(ctx, db, log); err != nil {
+			db.Close()
+			return err
+		}
 	}
 	waker := httpapi.NewWaker(env["AI_URL"], env["AI_WAKE_SECRET"], log)
 
@@ -218,6 +228,34 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return err
 	}
 	return config, nil
+}
+
+// checkLoginOnConnect makes every new connection refuse a login that may do more
+// than the service should, so that none is ever used.
+func checkLoginOnConnect(config *pgxpool.Config) {
+	setUp := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if err := setUp(ctx, conn); err != nil {
+			return err
+		}
+		return httpapi.CheckLogin(ctx, conn)
+	}
+}
+
+// checkDatabase connects once at startup and stops the service on a wrong login.
+// A database that cannot be reached may only be paused, so the service starts,
+// and the check is made when a connection is.
+func checkDatabase(ctx context.Context, db *pgxpool.Pool, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	err := db.Ping(ctx)
+	if errors.Is(err, httpapi.ErrLogin) {
+		return err
+	}
+	if err != nil { // The message can quote the address.
+		log.Error("database not usable", "error_type", fmt.Sprintf("%T", err))
+	}
+	return nil
 }
 
 func requiredEnv(names ...string) (map[string]string, error) {

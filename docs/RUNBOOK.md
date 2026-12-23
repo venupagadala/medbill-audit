@@ -39,7 +39,7 @@ export CA="$HOME/Downloads/prod-ca-2021.crt"
 export OWNER_URL="postgres://postgres.PROJECT_REF@POOLER_HOST:5432/postgres?sslmode=verify-full&sslrootcert=$CA"
 read -rs "PGPASSWORD?Owner password: " && export PGPASSWORD
 (cd services/api && go tool goose -dir migrations postgres "$OWNER_URL" up)
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f scripts/hosted-logins.sql
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 --single-transaction -f scripts/hosted-logins.sql
 psql "$OWNER_URL"
 ```
 
@@ -72,7 +72,7 @@ Then `unset PGPASSWORD`. (`read -rs "NAME?prompt"` is for zsh.)
 4. On **both** services, add the certificate under **Environment → Secret Files**, named `supabase-ca.crt`, and deploy again.
 5. Check the logs: the AI service says `database ready`.
 
-A service refuses to start on unsafe settings and names the variable. `DATABASE_URL is not a valid connection string, or its sslrootcert file cannot be read` usually means the secret file is missing.
+A service refuses to start on unsafe settings and names the variable. Each also refuses a database login that may do more than its own, such as the owner's; if the database cannot be reached at startup, the check is made at the first connection instead. `DATABASE_URL is not a valid connection string, or its sslrootcert file cannot be read` usually means the secret file is missing.
 
 ### 3. Web app (Vercel)
 
@@ -130,7 +130,7 @@ On 2026-12-22, in a Linux container limited to 512 MB and 0.1 CPU, the service u
 - **The database is not rolled back with either.** Undo a migration only when the older code cannot run with it, as the owner, one step at a time: `go tool goose -dir migrations postgres "$OWNER_URL" down`, from `services/api`.
   - Undoing `00003` drops the count of model calls, so **the day's count starts again at zero** and the daily limit can be exceeded that day.
   - Undoing `00001` **deletes all data**.
-- After a new migration that adds a table, run `scripts/hosted-logins.sql` again and grant the new table there first.
+- After a new migration that adds a table, grant it in `scripts/hosted-logins.sql` and in `intendedRights` in `services/api/internal/httpapi/login.go`, then run the script again as in step 1.
 
 ## Replacing a secret
 

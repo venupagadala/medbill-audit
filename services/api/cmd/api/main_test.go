@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -322,5 +323,25 @@ func TestSessionsAreLimitedWhenHosted(t *testing.T) {
 	want.BehindCloudflare = true
 	if got := sessionLimits(true); got != want {
 		t.Fatalf("hosted on Render: got %+v", got)
+	}
+}
+
+// The owner's address differs from the service's only in the user name and password.
+func TestAHostedAPIRefusesToStartAsTheOwner(t *testing.T) {
+	env := validEnv()
+	env["DATABASE_URL"] = testdb.New(t)
+	env["WEB_ORIGIN"], env["AI_URL"] = "https://web.example", "https://ai.example"
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- run(slog.New(slog.DiscardHandler)) }()
+	select {
+	case err := <-failed:
+		if !errors.Is(err, httpapi.ErrLogin) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the service started")
 	}
 }

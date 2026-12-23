@@ -258,7 +258,8 @@ def test_health_says_which_commit_is_running(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_the_hosted_login_made_by_the_script_is_accepted(db: Database) -> None:
-    db.run((ROOT / "scripts/hosted-logins.sql").read_text())
+    # Without parameters, so that the script's % signs are not read as placeholders.
+    db.owner.execute((ROOT / "scripts/hosted-logins.sql").read_bytes())
     # The script sets no password; the owner sets one by hand.
     db.run("ALTER ROLE medbill_ai_service PASSWORD 'test-password'")
     url = make_conninfo(db.url, user="medbill_ai_service", password="test-password")  # noqa: S106
