@@ -17,6 +17,7 @@ Host behaviour noted here was read from their documentation on 2026-12-22 and ha
 - Render gives **750 instance hours a month to the whole workspace**, shared by both services. A service sleeps after 15 minutes without requests and takes about a minute to wake. When the hours run out, every free service stops until the next month.
   - Both services awake all month would need 2 × 730 = 1,460 hours.
   - The hourly sweep wakes only the API, for about 16 minutes each time: 24 × 16 minutes × 31 days ≈ 200 hours. That leaves about 550 for visitors and for the AI service, which is woken only when work is waiting. Do not add a more frequent ping.
+  - Other free web services in the same Render workspace use the same 750 hours, and stop with these two when the hours run out. Check **Billing** for the hours used before deploying.
 - A free instance has 512 MB of memory and 0.1 CPU.
 - GitHub can start a scheduled run late or drop it, so a stuck job can wait more than an hour. GitHub also **disables schedules after 60 days without activity** in a public repository; enable the workflow again in the Actions tab.
 - Supabase pauses a free project after a week of low activity.
@@ -57,7 +58,7 @@ Then `unset PGPASSWORD`. (`read -rs "NAME?prompt"` is for zsh.)
 
 ### 2. Services (Render)
 
-1. Check the region in `render.yaml`: it should be the nearest to the database, and cannot be changed later.
+1. The region in `render.yaml` is Virginia, like the database (`us-east-1`). It cannot be changed later.
 2. **New → Blueprint** and choose this repository. Check that both services show the **Free** plan.
 3. Render asks for these values only now, when the blueprint is first created. Later changes are made on each service's **Environment** page.
 
