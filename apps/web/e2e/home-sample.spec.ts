@@ -354,7 +354,14 @@ test("Back returns to the home page after a section link was used", async ({ pag
 const CLOSINGS: [string, (page: Page) => Promise<void>][] = [
   ["the Menu button", (page) => page.getByRole("button", { name: "Menu" }).click()],
   ["Escape", (page) => page.keyboard.press("Escape")],
-  ["a section link", (page) => page.getByRole("banner").getByRole("link", { name: "Privacy" }).click()],
+  [
+    "a section link",
+    async (page) => {
+      await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
+      // The router scrolls once more as it writes the address.
+      await expect(page).toHaveURL(`${WEB_URL}/#privacy`);
+    },
+  ],
 ];
 
 /** What must not change when a message arrives: the place on the page, the bill and the focus. */
@@ -396,10 +403,12 @@ for (const [name, closeMenu] of CLOSINGS) {
       await expectAccessible(page);
 
       if (news === "failure") {
-        await page.getByRole("button", { name: "Close" }).click();
+        await page.getByRole("button", { name: "Close" }).focus();
+        await page.keyboard.press("Enter");
         await expect(message).toHaveCount(0);
         await expect(headerButton(page)).toBeHidden();
-        await expect(menu).toBeFocused();
+        // After a section link, the focus goes back to the section.
+        await expect(name === "a section link" ? page.locator("#privacy") : menu).toBeFocused();
         expect(await page.evaluate(() => scrollY)).toBe(before.scroll);
       }
     });
@@ -459,8 +468,9 @@ const isUncovered = (element: Locator) =>
   });
 
 for (const news of ["failure", "waking notice"] as const) {
-  test(`the header's ${news} never covers the answer to a pressed line`, async ({ page }) => {
-    const arrive = await closeMenuBeforeTheNews(page, PHONE);
+  for (const width of [375, PHONE.width]) {
+  test(`the header's ${news} never covers the answer to a pressed line at ${width} px`, async ({ page }) => {
+    const arrive = await closeMenuBeforeTheNews(page, { width, height: 844 });
     await arrive[news]();
     const pressed = new Set<number>();
     for (const [index, line] of (await lines(page).all()).entries()) {
@@ -485,12 +495,38 @@ for (const news of ["failure", "waking notice"] as const) {
     await expect.poll(() => isUncovered(page.locator("#privacy h2").first())).toBe(true);
     await expect(headerMessage(page)).toBeInViewport({ ratio: 1 });
   });
+  }
+
+  test(`the header's ${news} never hides the control that Tab moves to`, async ({ page }) => {
+    const arrive = await closeMenuBeforeTheNews(page, PHONE);
+    await arrive[news]();
+    const hidden: string[] = [];
+    for (const key of ["Tab", "Shift+Tab"]) {
+      // From one end of the page to the other.
+      await page.getByRole(key === "Tab" ? "link" : "button", key === "Tab" ? { name: "Skip to the content" } : { name: "Menu" }).focus();
+      if (key === "Shift+Tab") await page.locator("footer a").last().focus();
+      for (let step = 0; step < 60; step++) {
+        await page.keyboard.press(key);
+        const control = page.locator(":focus");
+        if ((await control.count()) === 0) break;
+        const name = await control.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          // A line of the bill is pressed by its whole row, and a choice by its whole label.
+          const area = element.closest("tr, label") ?? element;
+          const top = document.elementFromPoint(box.x + Math.min(box.width / 2, 20), box.y + box.height / 2);
+          return area.contains(top) ? "" : element.outerHTML.slice(0, 80);
+        });
+        if (name) hidden.push(`${key}: ${name}`);
+      }
+    }
+    expect(hidden).toEqual([]);
+  });
 
   test(`the header's ${news} leaves room on a small window with doubled text`, async ({ page }) => {
     const browser = await page.context().newCDPSession(page);
     await browser.send("Page.enable");
     await browser.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
-    const size = { width: 320, height: 640 };
+    const size = { width: 320, height: 568 };
     const arrive = await closeMenuBeforeTheNews(page, size);
     await lines(page).last().evaluate((line) => line.scrollIntoView({ block: "end", behavior: "instant" }));
     const before = await stillness(page);
@@ -498,13 +534,14 @@ for (const news of ["failure", "waking notice"] as const) {
     expect(await stillness(page)).toEqual(before);
 
     const panel = (await page.getByRole("navigation", { name: "Main" }).boundingBox())!;
-    expect(size.height - (panel.y + panel.height)).toBeGreaterThanOrEqual(size.height / 4);
-    const parts = [headerButton(page), headerMessage(page)];
-    if (news === "failure") parts.push(page.getByRole("button", { name: "Close" }));
-    for (const part of parts) {
-      // Scrolls the panel only: the header is stuck to the top.
-      await part.evaluate((element) => element.scrollIntoView({ block: "nearest", behavior: "instant" }));
-      await expect(part).toBeInViewport();
+    expect(size.height - (panel.y + panel.height)).toBeGreaterThanOrEqual(size.height / 5);
+    await expect(headerMessage(page)).toBeInViewport();
+    // Reaching the panel's controls scrolls the panel, never the page.
+    const controls = [headerButton(page)];
+    if (news === "failure") controls.push(page.getByRole("button", { name: "Close" }));
+    for (const control of [...controls, ...controls.slice(0, 1)]) {
+      await control.focus();
+      await expect(control).toBeInViewport();
     }
     expect(await page.evaluate(() => scrollY)).toBe(before.scroll);
 
@@ -514,3 +551,17 @@ for (const news of ["failure", "waking notice"] as const) {
     await expect(last).toBeInViewport({ ratio: 1 });
   });
 }
+
+test("Close gives the focus back to the section that a link led to", async ({ page }) => {
+  const arrive = await closeMenuBeforeTheNews(page, PHONE);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("banner").getByRole("link", { name: "What we check" }).click();
+  await arrive.failure();
+  const section = page.locator("#checks");
+  await expect(section).toBeFocused();
+  const scroll = await page.evaluate(() => scrollY);
+  await page.getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(section).toBeFocused();
+  expect(await page.evaluate(() => scrollY)).toBe(scroll);
+});

@@ -17,6 +17,15 @@ html:has(.home) {
   }
 }
 
+/* What a section link or Tab scrolls to must not land behind a phone's header and its message. Scroll
+   padding, not margins: a changed margin makes the browser move a page that is already at a section.
+   Not while the focus is in the header, which is on top already: reaching it must not move the page. */
+@media (max-width: 53.99rem) and (scripting: enabled) {
+  html:has(.home .pop.on):not(:has(.site :focus)) {
+    scroll-padding-top: calc(6.5rem + min(18rem, 40dvh));
+  }
+}
+
 @keyframes pen {
   from {
     background-size: 0 100%;
@@ -76,10 +85,6 @@ html:has(.home) {
     .site:has(.pop.on) nav { max-height: calc(100dvh - 10rem); overflow: auto; }
     .site nav:not(.open):has(.pop.on) { display: block; max-height: min(18rem, 40dvh); }
     .site nav:not(.open):has(.pop.on) li:not(.try) { display: none; }
-    /* What is scrolled to must not land behind them. Sections only while the menu is open:
-       a new margin makes the browser move a page that is already at a section. */
-    &:has(nav.open .pop.on) section[id],
-    &:has(.pop.on) .bill .press { scroll-margin-top: calc(6.5rem + min(18rem, 40dvh)); }
   }
 
   @media (min-width: 54rem) {

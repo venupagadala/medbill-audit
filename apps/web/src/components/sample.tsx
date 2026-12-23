@@ -184,7 +184,7 @@ function Messages({
 }: {
   place: Place;
   /** Takes the focus when the pressed message control goes away. */
-  focusTarget: () => HTMLButtonElement | null;
+  focusTarget: () => HTMLElement | null;
   /** What is shown when there is no news about a press. */
   status?: React.ReactNode;
   /** A failure that is not about a press. */
@@ -328,20 +328,37 @@ export function HeaderSample({
   const message = useRef<HTMLDivElement>(null);
   const hasMessage = failed?.place === "header" || (opening === "header" && isLate);
 
-  // Behind a closed menu the button is about to be hidden again, so the menu's button takes over.
-  const focusTarget = () => (!isMenuOpen && menuButton.current?.checkVisibility() ? menuButton : button).current;
+  // Where the focus was before it came to the message, the section a link led to for example.
+  const cameFrom = useRef<HTMLElement>(null);
 
-  // In the phone's menu the message can arrive below the window.
+  // Behind a closed menu the button is about to be hidden again, so the focus goes back to where it
+  // was, or to the menu's button.
+  const focusTarget = () => {
+    if (isMenuOpen || !menuButton.current?.checkVisibility()) return button.current;
+    return cameFrom.current ?? menuButton.current;
+  };
+
+  // The phone's menu can be taller than the room it has. Only it is scrolled: the header stays at the
+  // top, and scrolling the page to the message would move what the visitor is reading.
   useEffect(() => {
-    if (hasMessage && window.matchMedia("(max-width: 53.99rem)").matches) {
-      message.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
-    }
+    const menu = message.current?.closest("nav");
+    if (!hasMessage || !menu || !window.matchMedia("(max-width: 53.99rem)").matches) return;
+    const { top, bottom } = message.current!.getBoundingClientRect();
+    const room = menu.getBoundingClientRect();
+    menu.scrollTop += Math.max(0, Math.min(bottom - room.bottom, top - room.top));
   }, [hasMessage, failed]);
 
   return (
     <>
       <OpenButton ref={button} place="header" label="Try the sample" onLead={onLead} />
-      <div ref={message} className={hasMessage ? "pop on" : "pop"}>
+      <div
+        ref={message}
+        className={hasMessage ? "pop on" : "pop"}
+        onFocus={({ relatedTarget }) => {
+          const from = relatedTarget as HTMLElement | null;
+          if (!from?.closest("header")) cameFrom.current = from;
+        }}
+      >
         <Messages place="header" focusTarget={focusTarget} />
       </div>
     </>
