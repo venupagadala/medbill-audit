@@ -8,22 +8,18 @@
 
 **Work pauses after Sprint 2.** Venu decided this on 2026-12-21. Do not build a Sprint 3 issue before Venu says so.
 
-Merged: Sprint 0, 1A (sample generator), 1B (API core), 1C (bill reading and the duplicate check), 1D (security baseline), 2B (bill viewer), 2C (all four checks) and the design change that limits what a model does. GitHub issues and pull requests show the detail. Work in progress lives in local checkouts on Venu's machine:
+Merged: Sprint 0, all of Sprint 1, and from Sprint 2 the worker (2A), the bill viewer (2B), all four checks (2C), the home page "Find it yourself" (#24) and the deployment files (2D, #51). GitHub issues and pull requests show the detail.
 
-| Chunk | Issue | Pull request | Checkout | State |
-|---|---|---|---|---|
-| 2A Worker | #10 | none yet | `.worktrees/2a-worker` | Correctness and security reviews passed. The four checks are being connected, then the pull request opens |
-| Home page, "Find it yourself" | #24 | #38 | `.worktrees/home` | Venu chose this design on 2026-12-21. Being built on the branch of #38, whose first design it replaces. Do not show it publicly before 2A and 2C are merged |
-| 2D Deployment files | #14 | #51 | `.worktrees/2d-deploy` | Reviewed; findings fixed locally. #52 must be merged before the site is public. Nothing is online; [the runbook](RUNBOOK.md) holds the steps for Venu. Some criteria can only be shown on the live site |
+**Nothing is online.** #14 stays open: Venu decides when to deploy and follows [the runbook](RUNBOOK.md). Some of its criteria can only be shown on the live site.
 
 Venu may be running the app from `.worktrees/2b-viewer`, whose branch is merged. Ask before removing it.
 
 ## Next
 
-1. Connect the four checks to the worker (2A), open its pull request and merge.
-2. Finish the home page (#24) and merge #38. Then give the bill page the same header (#43).
-3. Deployment (2D, #14). Ask Venu before anything goes online.
-4. Pause. Sprint 3 is defined in #17, #18, #26 and #29 to #35. Mock-ups for #17, #18, #29 and #30 are in `.git/vsdlc/sprint3-ux/` on Venu's machine and are not approved yet. #19 (fair share of model calls) must be merged before chat or letters go online, and before uploads are built. #25 removes an exception from the dependency scan. Small follow-ups: #41 (scrolling in short windows), #46 (a charge left unclear although the total confirms it), #47 (Retry button on a failed case) and #48 (one more reason to lower confidence).
+1. #52: tell a visitor the truth when new visits are limited. It must be merged before the site is public.
+2. Deployment (#14), when Venu approves it. The runbook also asks Venu to require pull requests on `main`, because each commit there will go online.
+3. The same header on the bill page (#43), and small points of the home page (#53).
+4. Pause. Sprint 3 is defined in #17, #18, #26 and #29 to #35. Mock-ups for #17, #18, #29 and #30 are in `.git/vsdlc/sprint3-ux/` on Venu's machine and are not approved yet. #19 (fair share of model calls) must be merged before chat or letters go online, and before uploads are built. #25 removes an exception from the dependency scan. Small follow-ups: #41 (scrolling in short windows), #46 (a charge left unclear although the total confirms it), #47 (Retry button on a failed case), #48 (one more reason to lower confidence), #54 (stricter check of the API's database login) and #55 (two test gaps).
 
 **Before any real bill is read:** fix the first four criteria and AC12 of #42, or ask Venu to accept them. The builder of 1C has seen results on the test layouts, so #15 replaces them before the benchmark.
 
