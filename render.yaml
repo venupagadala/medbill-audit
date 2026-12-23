@@ -10,9 +10,8 @@ services:
     runtime: go
     plan: free
     region: oregon
-    # Every commit on main. Branch protection requires the checks there, but not a pull
-    # request; the runbook asks the owner to require one. Not "checksPass": the check of the
-    # live site is a check on the same commit, so each would wait for the other.
+    # Every commit on main, which needs a pull request with green checks. Not "checksPass": the
+    # check of the live site is a check on the same commit, so each would wait for the other.
     autoDeployTrigger: commit
     buildCommand: cd services/api && go build -trimpath -o ../../bin/api ./cmd/api
     startCommand: ./bin/api
