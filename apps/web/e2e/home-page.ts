@@ -6,6 +6,7 @@ export const SAMPLE = "Emergency visit with chest image";
 export const HEADLINE = "See what to question on a hospital bill";
 export const SAMPLES_URL = `${API_URL}/v1/samples`;
 export const CASES_URL = `${API_URL}/v1/cases`;
+export const SESSIONS_URL = `${API_URL}/v1/sessions`;
 
 export const game = (page: Page) => page.locator(".game");
 /** The panel that explains the line last pressed. */

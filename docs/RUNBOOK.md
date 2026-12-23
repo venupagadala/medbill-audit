@@ -1,6 +1,6 @@
 # Runbook
 
-The web app is on Vercel, the two services on Render and the database on Supabase, all on free plans. **Venu runs these steps; nothing is put online without Venu's approval.** [Issue #52](https://github.com/venupagadala/medbill-audit/issues/52) must be merged before the site is shown publicly: until then a visitor over a session limit is told that the service did not answer. Keep every password and key in the hosts' settings, never in this repository, an issue or a chat.
+The web app is on Vercel, the two services on Render and the database on Supabase, all on free plans. **Venu runs these steps; nothing is put online without Venu's approval.** Keep every password and key in the hosts' settings, never in this repository, an issue or a chat.
 
 Host behaviour noted here was read from their documentation on 2026-12-22 and has not been tried on a live deployment.
 

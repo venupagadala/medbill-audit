@@ -3,7 +3,7 @@ import { forgetToken, readToken, saveToken } from "./session";
 
 export type OpenResult =
   | { caseId: string }
-  | { problem: "case_limit_reached" | "too_many_requests" | "unreachable" };
+  | { problem: "case_limit_reached" | "too_many_requests" | "visits_limited" | "unreachable" };
 
 /** Creates a case from a sample, starting a session when there is no valid one. */
 export async function openSample(baseUrl: string, sampleId: string): Promise<OpenResult> {
@@ -15,8 +15,11 @@ export async function openSample(baseUrl: string, sampleId: string): Promise<Ope
       if (result !== "unauthorized") return result;
       forgetToken();
     }
-    const { data: session } = await apiClient(baseUrl).POST("/v1/sessions", { signal });
-    if (!session) return { problem: "unreachable" };
+    const { data: session, error } = await apiClient(baseUrl).POST("/v1/sessions", { signal });
+    if (!session) {
+      // The same code for a new case means the daily limit on changes, which has its own message.
+      return { problem: error?.code === "too_many_requests" ? "visits_limited" : "unreachable" };
+    }
     saveToken(session.token);
     const result = await createCase(baseUrl, session.token, sampleId, signal);
     return result === "unauthorized" ? { problem: "unreachable" } : result;
