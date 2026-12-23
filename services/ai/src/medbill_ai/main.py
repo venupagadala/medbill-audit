@@ -33,6 +33,8 @@ PUBLISHED_SECRETS = (
     "local-sweep-secret-not-for-production",
 )
 PUBLISHED_PASSWORD = "local-ai-password-not-for-production"  # noqa: S105
+# libpq reads these as well as the address, and they can change which machine it reaches.
+REDIRECTS = ("PGHOSTADDR", "PGSERVICE")
 DEFAULT_DAILY_CALLS = 20
 
 
@@ -55,6 +57,11 @@ class Settings:
             raise SettingsError("AI_DATABASE_URL is not set")
         if not secret:
             raise SettingsError("AI_WAKE_SECRET is not set")
+        for name in REDIRECTS:
+            if env.get(name):
+                raise SettingsError(
+                    f"{name} must not be set; AI_DATABASE_URL says where to connect"
+                )
         hosted = _check_database(env["AI_DATABASE_URL"])
         if len(secret) < MIN_SECRET_LENGTH:
             raise SettingsError(f"AI_WAKE_SECRET must be at least {MIN_SECRET_LENGTH} characters")
@@ -85,6 +92,8 @@ def _check_database(url: str) -> bool:
         parts = conninfo_to_dict(url)
     except psycopg.ProgrammingError:  # Its message can quote the address, password included.
         raise SettingsError("AI_DATABASE_URL is not a valid connection string") from None
+    if "service" in parts:  # A service file can name another machine.
+        raise SettingsError("AI_DATABASE_URL must not use a service")
     ports = str(parts.get("port") or "").split(",")
     if any(port and not port.isdigit() for port in ports):  # The parser accepts any text here.
         raise SettingsError("AI_DATABASE_URL is not a valid connection string")
@@ -155,7 +164,7 @@ def serve(settings: Settings, worker: Worker) -> None:
         host="0.0.0.0",  # noqa: S104
         port=settings.port,
         access_log=False,
-        http=RequestDeadline,  # noqa: S104
+        http=RequestDeadline,
     )
 
 

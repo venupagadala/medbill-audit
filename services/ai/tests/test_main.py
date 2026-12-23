@@ -265,3 +265,21 @@ def test_the_hosted_login_made_by_the_script_is_accepted(db: Database) -> None:
     url = make_conninfo(db.url, user="medbill_ai_service", password="test-password")  # noqa: S106
     with connect(url) as queue:
         assert queue.claim() is None
+
+
+# libpq reads these too, and they can send a local-looking address to another machine.
+@pytest.mark.parametrize(
+    ("variable", "url"),
+    [
+        ("PGHOSTADDR", LOCAL["AI_DATABASE_URL"]),
+        ("PGSERVICE", LOCAL["AI_DATABASE_URL"]),
+        (None, f"{LOCAL['AI_DATABASE_URL']}?service=elsewhere"),
+    ],
+    ids=["PGHOSTADDR", "PGSERVICE", "service in the address"],
+)
+def test_the_service_refuses_what_can_redirect_the_database(variable: str | None, url: str) -> None:
+    environment = {**LOCAL, "AI_DATABASE_URL": url}
+    if variable:
+        environment[variable] = "192.0.2.1"
+    with pytest.raises(SettingsError, match=variable or "service"):
+        Settings.from_env(environment)
