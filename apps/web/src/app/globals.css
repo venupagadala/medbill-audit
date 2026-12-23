@@ -12,6 +12,10 @@
   --action: #17496b;
   --on-action: #ffffff;
   --selected: #fff3bf;
+  /* Marks on paper. The same in both themes, because the paper is. */
+  --mark-fill: #fff3c4;
+  --mark-line: #8a6a00;
+  --mark-chosen: #ffdf57;
   --documents-height: 42dvh;
 }
 
@@ -90,6 +94,7 @@
     font-weight: 650;
     line-height: 1.3;
     letter-spacing: -0.01em;
+    text-wrap: balance;
   }
 
   .button,
@@ -226,8 +231,8 @@
    */
   .mark {
     position: absolute;
-    border-bottom: max(1px, 0.25cqw) solid #8a6a00;
-    background: #fff3c4;
+    border-bottom: max(1px, 0.25cqw) solid var(--mark-line);
+    background: var(--mark-fill);
     /* Like a highlighter: the print under it stays black. */
     mix-blend-mode: multiply;
   }
@@ -240,7 +245,7 @@
     z-index: 1;
     outline: max(1px, 0.25cqw) solid #18211f;
     border-bottom-color: transparent;
-    background: #ffdf57;
+    background: var(--mark-chosen);
   }
 
   .mark:focus-visible {
@@ -320,13 +325,7 @@
     }
   }
 
-  .example-mark {
-    background: #ffe680;
-    border-block: 2px solid #ffffff;
-  }
-
   @media (prefers-color-scheme: dark) {
-    figcaption .badge,
     .note .badge {
       background: #e7ecea;
       color: #18211f;

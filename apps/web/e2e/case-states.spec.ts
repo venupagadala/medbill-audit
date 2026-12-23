@@ -10,6 +10,7 @@ import {
   PHONE,
   READY,
   test,
+  sampleButton,
 } from "./support";
 
 const API_CASE = /\/v1\/cases\/[0-9a-f-]+(\/events.*)?$/;
@@ -171,7 +172,7 @@ test("a failed case gives the reason and a way on", async ({ page, openCase, sav
   await expect(page.getByRole("button", { name: /^Note/ })).toHaveCount(0);
   await expectAccessible(page);
   await page.getByRole("link", { name: "See the sample bills" }).click();
-  await expect(page.getByRole("button", { name: /^Check this bill/ })).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
 });
 
 test("a bill without line items explains how to ask for them", async ({ page, openCase, saveResults }) => {
@@ -258,7 +259,7 @@ test("an expired session says so and leads back to the samples", async ({ page, 
   await expect(page.getByRole("heading", { name: "Your private session has ended" })).toBeVisible();
   await expectAccessible(page);
   await page.getByRole("link", { name: "See the sample bills" }).click();
-  await expect(page.getByRole("button", { name: /^Check this bill/ })).toBeVisible();
+  await expect(sampleButton(page)).toBeVisible();
 });
 
 test("a case opened without its session is not shown", async ({ page, openCase }) => {
@@ -275,3 +276,34 @@ for (const address of ["00000000-0000-4000-8000-000000000000", "not-a-case"]) {
     await expect(page.getByRole("heading", { name: "This bill is not available" })).toBeVisible();
   });
 }
+
+test.describe("when a page cannot be shown", () => {
+  // The browser reports the error that the page explains to the visitor.
+  test.use({ breaksPolicy: true });
+
+  test("a page that cannot be shown says so, and can be tried again", async ({ page, openCase }) => {
+    const caseId = await openCase();
+    // An answer that is no case: the page cannot show it.
+    await page.route(`**/v1/cases/${caseId}`, (route) =>
+      route.fulfill({ headers: { "Access-Control-Allow-Origin": WEB_URL }, json: { documents: {} } }),
+    );
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "The service did not answer" })).toBeVisible();
+    await expect(page).toHaveTitle("The service did not answer | medbill-audit");
+    await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
+    await expectAccessible(page);
+
+    await page.unroute(`**/v1/cases/${caseId}`);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expectFocusOnContent(page);
+    await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+  });
+});
+
+test("an unknown address says so and leads back", async ({ page }) => {
+  await page.goto(`${WEB_URL}/nothing-here`);
+  await expect(page.getByRole("heading", { name: "There is no page" })).toBeVisible();
+  await expect(page.getByText("This is not medical or legal advice")).toBeVisible();
+  await page.getByRole("link", { name: "See the sample bills" }).click();
+  await expect(sampleButton(page)).toBeVisible();
+});
