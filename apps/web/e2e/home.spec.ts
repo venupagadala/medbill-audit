@@ -1,6 +1,6 @@
 // What the home page shows and says, and how it is used.
 import { readFileSync } from "node:fs";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { money } from "../src/lib/words";
 import { API_URL, WEB_URL } from "../playwright.config";
 import { answer, DESKTOP, game, HEADLINE, lines, openButtons } from "./home-page";
@@ -161,6 +161,32 @@ test("every place of the bill gives its own answer, with the mouse", async ({ pa
   });
 });
 
+/**
+ * Taps a line at the foot of the window: at the very foot while no answer sticks there, and peeking
+ * out from behind the answer once one does. It then stands just above the answer.
+ */
+async function tapAtTheFoot(page: Page, line: Locator) {
+  const slip = game(page).locator(".answer-slip");
+  const rowEdges = () =>
+    line.evaluate((element) => {
+      const { top, bottom } = element.closest("tr")!.getBoundingClientRect();
+      return { top, bottom };
+    });
+  const isStuck = (await slip.evaluate((element) => getComputedStyle(element).position)) === "sticky";
+  const row = await rowEdges();
+  const foot = isStuck ? PHONE.height - (await slip.boundingBox())!.height - 10 + row.bottom - row.top : PHONE.height;
+  await line.evaluate((element, to) => {
+    scrollBy({ top: element.closest("tr")!.getBoundingClientRect().bottom - to, behavior: "instant" });
+  }, foot);
+  const box = (await line.boundingBox())!;
+  await page.touchscreen.tap(box.x + 5, (await rowEdges()).top + 5);
+  await expect(answer(page).getByRole("heading")).toBeInViewport({ ratio: 1 });
+  const { top, bottom } = await rowEdges();
+  expect(top).toBeGreaterThanOrEqual(0);
+  // The smallest distance: the row ends where the answer begins.
+  expect(Math.abs((await slip.boundingBox())!.y - bottom)).toBeLessThan(1);
+}
+
 test.describe("on a phone with a touch screen", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: PHONE });
 
@@ -169,11 +195,13 @@ test.describe("on a phone with a touch screen", () => {
     ["middle", "center"],
     ["bottom", "end"],
   ] as const) {
-    test(`a line at the ${where} of the window answers in view and stays where it was`, async ({ page }) => {
+    const after = block === "end" ? "stays in view above it" : "stays where it was";
+    test(`a line at the ${where} of the window answers in view and ${after}`, async ({ page }) => {
       await page.goto(WEB_URL);
       await expect(sampleButton(page)).toBeVisible();
       await playThrough(page, async (index) => {
         const line = lines(page).nth(index);
+        if (block === "end") return tapAtTheFoot(page, line);
         await line.evaluate((element, to) => element.scrollIntoView({ block: to, behavior: "instant" }), block);
         const before = (await line.boundingBox())!.y;
         await line.tap();
@@ -222,7 +250,7 @@ test("the bill repeats sample er-001, its marks and its amounts in question", as
   for (const { check, amountCents, confidence } of saved.findings) {
     await lines(page).nth(marks.indexOf(MARK[check])).click();
     await expect(answer(page).getByRole("definition")).toHaveText([
-      amountCents === undefined ? "Not known" : money(amountCents),
+      amountCents === undefined ? "Amount not known" : money(amountCents),
       new RegExp(`^${confidence}$`, "i"),
     ]);
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { BILL_LINES, BILL_TOTALS, NOT_MARKED, NOTES } from "@/lib/example";
 import { money } from "@/lib/words";
 import { whole } from "./whole";
@@ -26,6 +27,24 @@ type Game = {
 
 // The duplicate charge is marked and explained from the start.
 const START: Game = { found: [1], chosen: "bill-6", looked: [], isLast: false, isUsed: false };
+
+/**
+ * Scrolls the smallest distance that shows the whole row between the header's message and the answer,
+ * where the answer sticks to the foot of the window. A row pressed with a pointer moves only up, out
+ * from under the answer.
+ */
+function keepRowInView(row: Element, isPointed = false) {
+  const slip = row.closest(".game")!.querySelector<HTMLElement>(".answer-slip")!;
+  if (getComputedStyle(slip).position !== "sticky") return;
+  const { top, bottom } = row.getBoundingClientRect();
+  const message = document.querySelector(".site .pop.on")?.closest("nav");
+  const from = message?.getBoundingClientRect().bottom ?? 0;
+  // The answer's height, not its place: from far above, it is not yet stuck.
+  const to = innerHeight - slip.offsetHeight;
+  const by = !isPointed && top < from ? top - from : Math.max(0, Math.min(bottom - to, top - from));
+  // At once: the browser's own scroll to the focus follows, and leaves a row that can be seen.
+  if (by) scrollBy({ top: by, behavior: "instant" });
+}
 
 /** A bill to press: every line answers. Without JavaScript all four are marked and listed. */
 export function BillGame() {
@@ -109,7 +128,21 @@ export function BillGame() {
               const isClear = mark === undefined && (isLooked || isComplete);
               const classes = ["r", id === "due" && "due", isMarked && "marked", isNow && "now", isLooked && "looked"];
               return (
-                <tr key={id} className={classes.filter(Boolean).join(" ")} data-mark={mark} onClick={() => press(row)}>
+                <tr
+                  key={id}
+                  className={classes.filter(Boolean).join(" ")}
+                  data-mark={mark}
+                  onClick={(event) => {
+                    const line = event.currentTarget;
+                    // The first press makes the answer stick, so it is on the page before the row is placed.
+                    flushSync(() => press(row));
+                    // A press from the keyboard counts no clicks.
+                    keepRowInView(line, event.detail > 0);
+                  }}
+                  onFocus={({ currentTarget, target }) => {
+                    if (target.matches(":focus-visible")) keepRowInView(currentTarget);
+                  }}
+                >
                   <td className="g">
                     <span className="badge" aria-hidden="true">
                       {mark}
@@ -184,10 +217,10 @@ function Answer({ title, text, amount, sure }: { title: string; text: string; am
         <dl>
           <div>
             <dt>In question</dt>
-            <dd className="num">{amount}</dd>
+            <dd>{whole(amount)}</dd>
           </div>
           <div>
-            <dt>How sure the app is</dt>
+            <dt>How sure we are</dt>
             <dd>{sure}</dd>
           </div>
         </dl>
