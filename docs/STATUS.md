@@ -14,7 +14,7 @@ Merged: Sprint 0, 1A (sample generator), 1B (API core), 1C (bill reading and the
 |---|---|---|---|---|
 | 2A Worker | #10 | none yet | `.worktrees/2a-worker` | Correctness and security reviews passed. The four checks are being connected, then the pull request opens |
 | Home page, "Find it yourself" | #24 | #38 | `.worktrees/home` | Venu chose this design on 2026-12-21. Being built on the branch of #38, whose first design it replaces. Do not show it publicly before 2A and 2C are merged |
-| 2D Deployment files | #14 | none yet | `.worktrees/2d-deploy` | Built and verified locally. Nothing is online; [the runbook](RUNBOOK.md) holds the steps for Venu. Some criteria can only be shown on the live site |
+| 2D Deployment files | #14 | #51 | `.worktrees/2d-deploy` | Reviewed; findings fixed locally. #52 must be merged before the site is public. Nothing is online; [the runbook](RUNBOOK.md) holds the steps for Venu. Some criteria can only be shown on the live site |
 
 Venu may be running the app from `.worktrees/2b-viewer`, whose branch is merged. Ask before removing it.
 

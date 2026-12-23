@@ -27,6 +27,8 @@ When hosted, the API accepts 10 new sessions an hour and 20 a day from one visit
 
 ## First deployment
 
+First, require a pull request on `main` (GitHub: **Settings → Branches**, the rule for `main`, **Require a pull request before merging**). Every commit on `main` is deployed, and today a commit whose checks passed on another branch can be pushed there without one.
+
 ### 1. Database (Supabase)
 
 1. In the project's **Settings**, turn off the **Data API**: the app does not use it, and the migration tool keeps its version table in the `public` schema.
@@ -79,7 +81,8 @@ A service refuses to start on unsafe settings and names the variable. Each also 
 1. Import the repository. Set **Root Directory** to `apps/web` and the Node.js version to 22. Leave **Include files outside the root directory in the Build Step** on: the build also type-checks tests that read `data/samples`, and fails without it.
 2. Set `API_URL` to the API's address, with no `/` at the end.
 3. Leave **Automatically expose System Environment Variables** on; the check after a deployment uses the commit it provides.
-4. Deploy, then put the address Vercel gave into `WEB_ORIGIN` on Render if it differs.
+4. Under **Settings → Build and Deployment → Root Directory**, set **Skip deployment** to **Disabled**. The check waits for every commit to reach Vercel, also one that changes only the services or the documents. Vercel documents skipping only for repositories with a workspace at their root, which this one does not have, so it may never skip here; the setting costs nothing.
+5. Deploy, then put the address Vercel gave into `WEB_ORIGIN` on Render if it differs.
 
 ### 4. Schedule and checks (GitHub)
 
@@ -94,7 +97,7 @@ gh workflow run sweep
 gh workflow run "check live"
 ```
 
-From then on, every commit on `main` is deployed by Render and Vercel, and **check live** runs by itself: it waits up to 20 minutes until all three services run the new commit, then checks them. The hosts do not wait for the checks on `main`, so keep `verify` required on pull requests.
+From then on, every commit on `main` is deployed by Render and Vercel, and **check live** runs by itself: it waits up to 20 minutes until all three services run the new commit, then checks them. The hosts do not wait for the checks on `main`, so keep `verify` required and require pull requests there.
 
 ### 5. Once, on the first deployment and after a change of host
 
