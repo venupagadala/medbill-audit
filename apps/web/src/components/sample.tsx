@@ -30,6 +30,8 @@ const PROBLEMS: Record<Problem, string> = {
   case_limit_reached:
     "You have opened as many bills as one private session allows. Start a new session to continue. The bills you opened before will no longer be available.",
   too_many_requests: "You have opened many bills today. Please come back tomorrow.",
+  visits_limited:
+    "The bill could not be opened because the app is limiting new visits for now. Please try again later.",
   unreachable:
     "The bill could not be opened because the service did not answer. It may still be waking up. Wait a minute, then try again.",
 };

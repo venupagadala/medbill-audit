@@ -2,7 +2,7 @@
 import type { Locator, Page, Route } from "@playwright/test";
 import { SAMPLE_AREA_ID } from "../src/lib/focus";
 import { WEB_URL } from "../playwright.config";
-import { answer, CASES_URL, DESKTOP, HEADLINE, lines, openButtons, SAMPLE, SAMPLES_URL } from "./home-page";
+import { answer, CASES_URL, DESKTOP, HEADLINE, lines, openButtons, SAMPLE, SAMPLES_URL, SESSIONS_URL } from "./home-page";
 import { expect, expectAccessible, PHONE, sampleButton, test } from "./support";
 
 const CORS = { "Access-Control-Allow-Origin": WEB_URL };
@@ -10,6 +10,8 @@ const NOT_LOADED = "The sample bill could not be loaded because the service did 
 const NOT_OPENED = "The bill could not be opened because the service did not answer.";
 const OFFLINE = "You seem to be offline. Connect to the internet, then try again.";
 const TOO_MANY = "You have opened many bills today. Please come back tomorrow.";
+const VISITS_LIMITED =
+  "The bill could not be opened because the app is limiting new visits for now. Please try again later.";
 const CASE_LIMIT = "as many bills as one private session allows";
 const WAKING = "may be waking up. That takes about a minute.";
 
@@ -296,6 +298,61 @@ for (const size of [PHONE, DESKTOP]) {
     });
   }
 }
+
+/** Refuses new sessions, as the hosted API does at a limit, until the returned function is called. */
+async function limitVisits(page: Page) {
+  let isLimited = true;
+  await page.route(SESSIONS_URL, (route) =>
+    isLimited
+      ? route.fulfill({ status: 429, headers: CORS, json: { code: "too_many_requests", message: "Too many." } })
+      : route.continue(),
+  );
+  return () => {
+    isLimited = false;
+  };
+}
+
+for (const size of [PHONE, DESKTOP]) {
+  for (const place of PLACES) {
+    test(`a refused new visit is explained at the ${place} button at ${size.width} px`, async ({ page, openCase }) => {
+      void openCase; // deletes the case
+      const accept = await limitVisits(page);
+      await page.setViewportSize(size);
+      await page.goto(WEB_URL);
+      await expect(sampleButton(page)).toBeVisible();
+      const top = await billTop(page);
+      await press(page, place);
+      const message = page.getByRole("alert").filter({ hasText: "limiting new visits" });
+      await expect(message).toHaveText(VISITS_LIMITED);
+      await expect(message).toBeInViewport({ ratio: 1 });
+      await expect(page.locator("[role=alert], [role=status]").filter({ hasText: /waking up|many bills/ })).toHaveCount(0);
+      expect(await billTop(page)).toBe(top);
+      await expect(button(page, place)).toHaveAttribute("aria-disabled", "false");
+      await expect(page.getByRole("button", { name: "Close" })).toHaveCount(place === "header" ? 1 : 0);
+      await expectAccessible(page);
+
+      accept();
+      await button(page, place).click();
+      await expect(page.getByRole("heading", { name: "Waiting to be read" })).toBeVisible();
+    });
+  }
+}
+
+test("a new session that is refused at the case limit is explained", async ({ page }) => {
+  await page.route(CASES_URL, (route) =>
+    route.fulfill({ status: 409, headers: CORS, json: { code: "case_limit_reached", message: "Too many." } }),
+  );
+  await page.goto(WEB_URL);
+  await sampleButton(page).click();
+  await expect(alert(page, CASE_LIMIT)).toBeVisible();
+  await limitVisits(page);
+  const startNew = page.getByRole("button", { name: "Start a new session" });
+  await startNew.click();
+  await expect(alert(page, VISITS_LIMITED)).toBeVisible();
+  await expect(alert(page, CASE_LIMIT)).toHaveCount(0);
+  await expect(startNew).toHaveCount(0);
+  await expect(sampleButton(page)).toBeFocused();
+});
 
 test("a visitor who reached the case limit can start a new session at each button", async ({
   page,
