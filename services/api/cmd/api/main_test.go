@@ -314,7 +314,7 @@ func TestSessionsAreLimitedWhenHosted(t *testing.T) {
 	if got := sessionLimits(false); got != (httpapi.SessionLimits{}) {
 		t.Fatalf("local: got %+v", got)
 	}
-	want := httpapi.SessionLimits{PerVisitorHourly: 10, TotalDaily: 200}
+	want := httpapi.SessionLimits{PerVisitorHourly: 10, PerVisitorDaily: 20, PerSiteDaily: 40, TotalDaily: 200}
 	if got := sessionLimits(true); got != want {
 		t.Fatalf("hosted elsewhere: got %+v", got)
 	}

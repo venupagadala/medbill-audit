@@ -21,6 +21,10 @@ Host behaviour noted here was read from their documentation on 2026-12-22 and ha
 - GitHub can start a scheduled run late or drop it, so a stuck job can wait more than an hour. GitHub also **disables schedules after 60 days without activity** in a public repository; enable the workflow again in the Actions tab.
 - Supabase pauses a free project after a week of low activity.
 
+## Limits on new sessions
+
+When hosted, the API accepts 10 new sessions an hour and 20 a day from one visitor (an IPv4 address or an IPv6 /64), 40 a day from one IPv6 /48, and 200 a day from everyone together. The visitor and /48 counts are kept in memory only, so **every restart or sleep of the free service forgets them**. Only the total is counted from the database. These limits slow a determined caller down; one who waits for restarts or has many addresses can still use up the total, and then nobody gets a new session until older ones are a day old.
+
 ## First deployment
 
 ### 1. Database (Supabase)

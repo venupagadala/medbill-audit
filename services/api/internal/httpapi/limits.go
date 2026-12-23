@@ -19,6 +19,8 @@ import (
 // SessionLimits bounds how many new sessions are accepted. Zero means no limit.
 type SessionLimits struct {
 	PerVisitorHourly int
+	PerVisitorDaily  int
+	PerSiteDaily     int // one IPv6 /48, which holds 65,536 visitors' networks
 	TotalDaily       int
 	// Set only where every request comes through Cloudflare, as on Render. It sets
 	// CF-Connecting-IP itself; anywhere else a caller could write it.
@@ -28,42 +30,60 @@ type SessionLimits struct {
 // Any number that no other advisory lock uses.
 const sessionLockKey = 4_716_001
 
-// visitorLimiter counts each visitor's recent sessions. It is kept in memory
-// only, under a hash keyed with a secret that dies with the process, so no
-// address can be read from it or from the database. A restart forgets it; the
-// total limit, counted from the database, still holds.
+// A visitor is one IPv4 address or one IPv6 /64; a site is one IPv6 /48.
+const (
+	visitorBits = 64
+	siteBits    = 48
+)
+
+// visitorLimiter counts the last day's sessions of each visitor and each IPv6
+// site. It is kept in memory only, under a hash keyed with a secret that dies
+// with the process, so no address can be read from it or from the database.
+//
+// A restart, and each sleep of a free service, forgets these counts. Only the
+// total, counted from the database, still holds: a caller who waits for restarts,
+// or has many addresses, can still use it up for everyone.
 type visitorLimiter struct {
-	limit int
-	key   [32]byte
-	now   func() time.Time
+	limits SessionLimits
+	key    [32]byte
+	now    func() time.Time
 
 	mu       sync.Mutex
-	visitors map[[32]byte][]time.Time
+	visitors map[[32]byte][]time.Time // one entry for each visitor and each site
 }
 
-func newVisitorLimiter(limit int) *visitorLimiter {
-	l := &visitorLimiter{limit: limit, now: time.Now, visitors: map[[32]byte][]time.Time{}}
+func newVisitorLimiter(limits SessionLimits) *visitorLimiter {
+	l := &visitorLimiter{limits: limits, now: time.Now, visitors: map[[32]byte][]time.Time{}}
 	_, _ = rand.Read(l.key[:]) // never fails
 	return l
 }
 
-func (l *visitorLimiter) hash(address netip.Addr) (sum [32]byte) {
+// hash also covers the length of the prefix, so that a /48 is never mistaken for
+// the /64 that begins at the same address.
+func (l *visitorLimiter) hash(address netip.Addr, bits int) (sum [32]byte) {
 	mac := hmac.New(sha256.New, l.key[:])
 	mac.Write(address.AsSlice())
+	mac.Write([]byte{byte(bits)})
 	copy(sum[:], mac.Sum(nil))
 	return sum
 }
 
-// reserve counts one more session for the address, unless it has had its share
-// this hour. release takes the count back, for a session that was not made.
+// reserve counts one more session for the address, unless it or its site has had
+// its share. release takes the count back, for a session that was not made.
+// Refused requests are not kept, so the total limit bounds what is.
 func (l *visitorLimiter) reserve(address netip.Addr) (release func(), ok bool) {
-	visitor := l.hash(address)
+	visitor := l.hash(address, visitorBits)
+	keys := [][32]byte{visitor}
+	if address.Is6() && l.limits.PerSiteDaily > 0 {
+		site, _ := address.Prefix(siteBits)
+		keys = append(keys, l.hash(site.Addr(), siteBits))
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	// The total limit keeps this small enough to look through every time.
 	for key, times := range l.visitors {
-		for len(times) > 0 && now.Sub(times[0]) >= time.Hour {
+		for len(times) > 0 && now.Sub(times[0]) >= 24*time.Hour {
 			times = times[1:]
 		}
 		if len(times) == 0 {
@@ -72,19 +92,36 @@ func (l *visitorLimiter) reserve(address netip.Addr) (release func(), ok bool) {
 			l.visitors[key] = times
 		}
 	}
-	if len(l.visitors[visitor]) >= l.limit {
+	lastHour := 0
+	for _, at := range l.visitors[visitor] {
+		if now.Sub(at) < time.Hour {
+			lastHour++
+		}
+	}
+	if reached(lastHour, l.limits.PerVisitorHourly) ||
+		reached(len(l.visitors[visitor]), l.limits.PerVisitorDaily) ||
+		(len(keys) > 1 && reached(len(l.visitors[keys[1]]), l.limits.PerSiteDaily)) {
 		return nil, false
 	}
-	l.visitors[visitor] = append(l.visitors[visitor], now)
+	for _, key := range keys {
+		l.visitors[key] = append(l.visitors[key], now)
+	}
 	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if times := l.visitors[visitor]; len(times) > 1 {
-			l.visitors[visitor] = times[:len(times)-1]
-		} else {
-			delete(l.visitors, visitor)
+		for _, key := range keys {
+			if times := l.visitors[key]; len(times) > 1 {
+				l.visitors[key] = times[:len(times)-1]
+			} else {
+				delete(l.visitors, key)
+			}
 		}
 	}, true
+}
+
+// reached reports whether a limit is used up. Zero means no limit.
+func reached(count, limit int) bool {
+	return limit > 0 && count >= limit
 }
 
 // visitorAddress is whom a request is counted against, and whether Cloudflare
@@ -103,7 +140,7 @@ func visitorAddress(r *http.Request, behindCloudflare bool) (address netip.Addr,
 	}
 	address = address.Unmap()
 	if address.Is6() {
-		prefix, _ := address.Prefix(64)
+		prefix, _ := address.Prefix(visitorBits)
 		return prefix.Addr(), named
 	}
 	return address, named

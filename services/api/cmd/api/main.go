@@ -33,6 +33,8 @@ const (
 	// Limits on new sessions when hosted. The total also bounds how much visitors
 	// can store: sessions last 7 days and the free database holds 500 MB.
 	sessionsPerVisitorHourly = 10
+	sessionsPerVisitorDaily  = 20
+	sessionsPerSiteDaily     = 40
 	sessionsDaily            = 200
 )
 
@@ -123,6 +125,8 @@ func sessionLimits(hosted bool) httpapi.SessionLimits {
 	}
 	return httpapi.SessionLimits{
 		PerVisitorHourly: sessionsPerVisitorHourly,
+		PerVisitorDaily:  sessionsPerVisitorDaily,
+		PerSiteDaily:     sessionsPerSiteDaily,
 		TotalDaily:       sessionsDaily,
 		BehindCloudflare: os.Getenv("RENDER") == "true", // Render sets it.
 	}

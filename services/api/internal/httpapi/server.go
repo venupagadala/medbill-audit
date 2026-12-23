@@ -49,7 +49,7 @@ type Server struct {
 func New(config Config) http.Handler {
 	s := &Server{Config: config}
 	if config.Sessions.PerVisitorHourly > 0 {
-		s.visitors = newVisitorLimiter(config.Sessions.PerVisitorHourly)
+		s.visitors = newVisitorLimiter(config.Sessions)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/sweep", s.sweep)
