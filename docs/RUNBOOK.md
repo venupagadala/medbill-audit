@@ -138,6 +138,8 @@ On 2026-12-22, in a Linux container limited to 512 MB and 0.1 CPU, the service u
   - Undoing `00003` drops the count of model calls, so **the day's count starts again at zero** and the daily limit can be exceeded that day.
   - Undoing `00001` **deletes all data**.
 - After a new migration that adds a table, grant it in `scripts/hosted-logins.sql` and in `intendedRights` in `services/api/internal/httpapi/login.go`, then run the script again as in step 1.
+  - Run the script and deploy the new version together. The API refuses a login with any right it does not know, so from the moment the script has run until the new version is live, the running version refuses new database connections. `/healthz` still answers 200 during that time.
+  - The same happens after going back to a version from before such a migration: it refuses to start. Run `scripts/hosted-logins.sql` **from that older commit**, which takes the newer rights away.
 
 ## Replacing a secret
 
