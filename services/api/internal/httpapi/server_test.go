@@ -57,6 +57,7 @@ type testAPI struct {
 	waker   *Waker
 	samples []Sample // shared with the handlers
 	results *results // the first sample's, taken out of samples
+	config  Config   // what handler was built with
 }
 
 // newAPI serves the real handlers over a fresh database and a fake AI service.
@@ -97,10 +98,11 @@ func newAPI(t *testing.T, ai ...http.HandlerFunc) *testAPI {
 	for i := range samples {
 		samples[i].results = nil
 	}
-	a.handler = New(Config{
+	a.config = Config{
 		DB: db, Samples: samples, Documents: root.FS(), WebOrigin: webOrigin,
 		SweepSecret: sweepSecret, Waker: a.waker, Log: log,
-	})
+	}
+	a.handler = New(a.config)
 	return a
 }
 
@@ -234,7 +236,7 @@ func TestARequestGivesUpWhenTheDatabaseIsStuck(t *testing.T) {
 
 func TestAPanicIsLoggedByTypeAndRouteOnly(t *testing.T) {
 	logs := &logBuffer{}
-	s := &Server{Config{Log: slog.New(slog.NewJSONHandler(logs, nil))}}
+	s := &Server{Config: Config{Log: slog.New(slog.NewJSONHandler(logs, nil))}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /boom/{id}", func(http.ResponseWriter, *http.Request) { panic("MARKER-VALUE") })
 	response := httptest.NewRecorder()
@@ -279,5 +281,17 @@ func TestUnknownRoutesAndWrongMethodsAnswerInJSON(t *testing.T) {
 			response.Code != tt.status || body.Code != tt.code || response.Header().Get("Allow") != tt.allow {
 			t.Errorf("%s %s: got %d %s %q", tt.method, tt.path, response.Code, response.Body, response.Header().Get("Allow"))
 		}
+	}
+}
+
+func TestAnswersSayWhichCommitIsRunning(t *testing.T) {
+	a := newAPI(t)
+	if got := a.do("GET", "/healthz", "", "").Header().Get("X-Commit"); got != "" {
+		t.Fatalf("without a commit: got %q", got)
+	}
+	a.config.Commit = "0123abc"
+	a.handler = New(a.config)
+	if got := a.do("GET", "/healthz", "", "").Header().Get("X-Commit"); got != "0123abc" {
+		t.Fatalf("got %q", got)
 	}
 }

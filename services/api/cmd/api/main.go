@@ -29,7 +29,14 @@ const (
 	maxDBConns       = 5
 	statementTimeout = "5s"
 	shutdownTimeout  = 10 * time.Second
+	startupTimeout   = 15 * time.Second
 	minSecretLength  = 32
+	// Limits on new sessions when hosted. The total also bounds how much visitors
+	// can store: sessions last 7 days and the free database holds 500 MB.
+	sessionsPerVisitorHourly = 10
+	sessionsPerVisitorDaily  = 20
+	sessionsPerSiteDaily     = 40
+	sessionsDaily            = 200
 )
 
 // Secrets written in this public repository for local use.
@@ -56,7 +63,8 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSettings(env, config.ConnConfig); err != nil {
+	hosted, err := checkSettings(env, config.ConnConfig)
+	if err != nil {
 		return err
 	}
 
@@ -71,9 +79,18 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	if hosted {
+		checkLoginOnConnect(config)
+	}
 	db, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return err
+	}
+	if hosted {
+		if err := checkDatabase(ctx, db, log); err != nil {
+			db.Close()
+			return err
+		}
 	}
 	waker := httpapi.NewWaker(env["AI_URL"], env["AI_WAKE_SECRET"], log)
 
@@ -87,6 +104,8 @@ func run(log *slog.Logger) error {
 			SweepSecret: env["SWEEP_SECRET"],
 			Waker:       waker,
 			Log:         log,
+			Sessions:    sessionLimits(hosted),
+			Commit:      os.Getenv("RENDER_GIT_COMMIT"),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -110,19 +129,33 @@ func run(log *slog.Logger) error {
 	}
 }
 
-// checkSettings refuses values that are unsafe. Its errors name the variable and
+func sessionLimits(hosted bool) httpapi.SessionLimits {
+	if !hosted {
+		return httpapi.SessionLimits{}
+	}
+	return httpapi.SessionLimits{
+		PerVisitorHourly: sessionsPerVisitorHourly,
+		PerVisitorDaily:  sessionsPerVisitorDaily,
+		PerSiteDaily:     sessionsPerSiteDaily,
+		TotalDaily:       sessionsDaily,
+		BehindCloudflare: os.Getenv("RENDER") == "true", // Render sets it.
+	}
+}
+
+// checkSettings refuses values that are unsafe, and reports whether any address is
+// on another machine. Its errors name the variable and
 // never its value.
-func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
+func checkSettings(env map[string]string, database *pgx.ConnConfig) (hosted bool, err error) {
 	// The first attempt and every fallback: with sslmode "prefer" or "allow" one of
 	// them is not encrypted.
-	hosted := false
 	attempts := append([]*pgconn.FallbackConfig{{Host: database.Host, TLSConfig: database.TLSConfig}},
 		database.Fallbacks...)
 	for _, attempt := range attempts {
 		if !isLocal(attempt.Host) {
 			hosted = true
-			if attempt.TLSConfig == nil {
-				return errors.New("DATABASE_URL must use sslmode=require or stricter when it is not local")
+			// pgx skips its own check for every mode below verify-full.
+			if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify {
+				return false, errors.New("DATABASE_URL must use sslmode=verify-full when it is not local")
 			}
 		}
 	}
@@ -130,27 +163,27 @@ func checkSettings(env map[string]string, database *pgx.ConnConfig) error {
 		u, err := url.Parse(env[name])
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 			env[name] != u.Scheme+"://"+u.Host {
-			return fmt.Errorf("%s must look like https://host[:port], with no path", name)
+			return false, fmt.Errorf("%s must look like https://host[:port], with no path", name)
 		}
 		if !isLocal(u.Hostname()) {
 			hosted = true
 			if u.Scheme != "https" {
-				return fmt.Errorf("%s must use https when it is not local", name)
+				return false, fmt.Errorf("%s must use https when it is not local", name)
 			}
 		}
 	}
 	for _, name := range []string{"AI_WAKE_SECRET", "SWEEP_SECRET"} {
 		if len(env[name]) < minSecretLength {
-			return fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
+			return false, fmt.Errorf("%s must be at least %d characters", name, minSecretLength)
 		}
 		if hosted && slices.Contains(publishedSecrets, env[name]) {
-			return fmt.Errorf("%s is a published placeholder; set a random value", name)
+			return false, fmt.Errorf("%s is a published placeholder; set a random value", name)
 		}
 	}
 	if env["AI_WAKE_SECRET"] == env["SWEEP_SECRET"] {
-		return errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
+		return false, errors.New("AI_WAKE_SECRET and SWEEP_SECRET must be different")
 	}
-	return nil
+	return hosted, nil
 }
 
 // isLocal reports whether a host is this machine. A path is a Unix socket.
@@ -185,7 +218,7 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		// The parser's message can quote the address, password included.
-		return nil, errors.New("DATABASE_URL is not a valid connection string")
+		return nil, errors.New("DATABASE_URL is not a valid connection string, or its sslrootcert file cannot be read")
 	}
 	config.MaxConns = maxDBConns
 	// Set with a statement: a session pooler keeps it for the connection, but may
@@ -195,6 +228,34 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return err
 	}
 	return config, nil
+}
+
+// checkLoginOnConnect makes every new connection refuse a login that may do more
+// than the service should, so that none is ever used.
+func checkLoginOnConnect(config *pgxpool.Config) {
+	setUp := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if err := setUp(ctx, conn); err != nil {
+			return err
+		}
+		return httpapi.CheckLogin(ctx, conn)
+	}
+}
+
+// checkDatabase connects once at startup and stops the service on a wrong login.
+// A database that cannot be reached may only be paused, so the service starts,
+// and the check is made when a connection is.
+func checkDatabase(ctx context.Context, db *pgxpool.Pool, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	err := db.Ping(ctx)
+	if errors.Is(err, httpapi.ErrLogin) {
+		return err
+	}
+	if err != nil { // The message can quote the address.
+		log.Error("database not usable", "error_type", fmt.Sprintf("%T", err))
+	}
+	return nil
 }
 
 func requiredEnv(names ...string) (map[string]string, error) {

@@ -5,6 +5,7 @@ import pytest
 from database import ROOT, SAMPLES, Database
 from fastapi.testclient import TestClient
 from medbill_ai import main
+from medbill_ai.jobs import WrongRole, connect
 from medbill_ai.main import (
     PUBLISHED_PASSWORD,
     PUBLISHED_SECRETS,
@@ -12,7 +13,9 @@ from medbill_ai.main import (
     SettingsError,
     create_app,
 )
+from medbill_ai.server import RequestDeadline
 from medbill_ai.worker import Worker
+from psycopg.conninfo import make_conninfo
 
 SECRET = "test-wake-secret-0123456789abcdef"  # noqa: S105
 LOCAL = {
@@ -92,10 +95,17 @@ HOSTED = "postgres://ai:real@db.example/medbill"
         ({"AI_DATABASE_URL": HOSTED}, "sslmode"),
         ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=prefer"}, "sslmode"),
         ({"AI_DATABASE_URL": "postgres://ai:real@localhost,db.example/medbill"}, "sslmode"),
-        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=require"}, "AI_WAKE_SECRET"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=require"}, "verify-full"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-ca"}, "verify-full"),
+        (
+            {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full&sslrootcert=/no/ca.crt"},
+            "certificate",
+        ),
+        ({"AI_DATABASE_URL": "postgres://ai:real@db.example:port/m?sslmode=verify-full"}, "valid"),
+        ({"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full"}, "AI_WAKE_SECRET"),
         (
             {
-                "AI_DATABASE_URL": f"postgres://ai:{PUBLISHED_PASSWORD}@db.example/m?sslmode=require",
+                "AI_DATABASE_URL": f"postgres://ai:{PUBLISHED_PASSWORD}@db.example/m?sslmode=verify-full",
                 "AI_WAKE_SECRET": SECRET,
             },
             "AI_DATABASE_URL",
@@ -118,7 +128,7 @@ def test_the_service_refuses_unsafe_settings(changes: dict[str, str], named: str
 
 @pytest.mark.parametrize("secret", [*PUBLISHED_SECRETS, f" {PUBLISHED_SECRETS[0]}\n"])
 def test_a_hosted_service_refuses_the_published_secrets(secret: str) -> None:
-    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": secret}
+    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full", "AI_WAKE_SECRET": secret}
     with pytest.raises(SettingsError, match="published placeholder"):
         Settings.from_env({**LOCAL, **hosted})
 
@@ -151,7 +161,7 @@ def test_the_service_starts_while_the_database_is_away(monkeypatch: pytest.Monke
 
 
 def test_hosted_settings_with_real_secrets_are_accepted() -> None:
-    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=require", "AI_WAKE_SECRET": SECRET}
+    hosted = {"AI_DATABASE_URL": f"{HOSTED}?sslmode=verify-full", "AI_WAKE_SECRET": SECRET}
     assert Settings.from_env({**LOCAL, **hosted}).wake_secret == SECRET
 
 
@@ -208,3 +218,68 @@ def test_the_published_values_are_the_ones_refused(file: str) -> None:
     text = (ROOT / file).read_text()
     assert PUBLISHED_PASSWORD in text
     assert file.endswith(".sql") or all(secret in text for secret in PUBLISHED_SECRETS)
+
+
+# Privileges are granted to medbill_ai, so another membership could add some unnoticed.
+@pytest.mark.parametrize(
+    "memberships",
+    [(), ("medbill_ai", "pg_monitor"), ("pg_read_all_data",)],
+    ids=["none", "one more", "another"],
+)
+def test_the_login_must_belong_to_medbill_ai_alone(
+    db: Database, memberships: tuple[str, ...]
+) -> None:
+    login = f"login_{db.name}"
+    db.run(f"CREATE ROLE {login} LOGIN PASSWORD 'test-password'")
+    try:
+        for role in memberships:
+            db.run(f"GRANT {role} TO {login}")
+        url = make_conninfo(db.url, user=login, password="test-password")  # noqa: S106
+        with pytest.raises(WrongRole), connect(url):
+            pytest.fail("The login was accepted")
+    finally:
+        db.run(f"DROP ROLE {login}")
+
+
+def test_the_service_limits_how_long_a_request_may_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    options: dict[str, Any] = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **given: options.update(given))
+    monkeypatch.setattr(Worker, "check_database", lambda self: None)
+    for name, value in LOCAL.items():
+        monkeypatch.setenv(name, value)
+    main.main()
+    assert options["http"] is RequestDeadline
+
+
+def test_health_says_which_commit_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "0123abc")
+    client, _ = make_client()
+    assert client.get("/healthz").headers["x-commit"] == "0123abc"
+
+
+def test_the_hosted_login_made_by_the_script_is_accepted(db: Database) -> None:
+    # Without parameters, so that the script's % signs are not read as placeholders.
+    db.owner.execute((ROOT / "scripts/hosted-logins.sql").read_bytes())
+    # The script sets no password; the owner sets one by hand.
+    db.run("ALTER ROLE medbill_ai_service PASSWORD 'test-password'")
+    url = make_conninfo(db.url, user="medbill_ai_service", password="test-password")  # noqa: S106
+    with connect(url) as queue:
+        assert queue.claim() is None
+
+
+# libpq reads these too, and they can send a local-looking address to another machine.
+@pytest.mark.parametrize(
+    ("variable", "url"),
+    [
+        ("PGHOSTADDR", LOCAL["AI_DATABASE_URL"]),
+        ("PGSERVICE", LOCAL["AI_DATABASE_URL"]),
+        (None, f"{LOCAL['AI_DATABASE_URL']}?service=elsewhere"),
+    ],
+    ids=["PGHOSTADDR", "PGSERVICE", "service in the address"],
+)
+def test_the_service_refuses_what_can_redirect_the_database(variable: str | None, url: str) -> None:
+    environment = {**LOCAL, "AI_DATABASE_URL": url}
+    if variable:
+        environment[variable] = "192.0.2.1"
+    with pytest.raises(SettingsError, match=variable or "service"):
+        Settings.from_env(environment)

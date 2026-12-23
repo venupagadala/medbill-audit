@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/venupagadala/medbill-audit/services/api/internal/httpapi"
 	"github.com/venupagadala/medbill-audit/services/api/internal/testdb"
 )
 
@@ -123,8 +125,7 @@ func TestShutdownKeepsToItsLimit(t *testing.T) {
 
 func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 	hosted := map[string]string{
-		// With TLS required there is no second attempt, so only the first host is listed.
-		"DATABASE_URL": "postgres://db.example/medbill?sslmode=require",
+		"DATABASE_URL": "postgres://db.example/medbill?sslmode=verify-full&sslrootcert=system",
 		"WEB_ORIGIN":   "https://web.example",
 		"AI_URL":       "https://ai.example",
 	}
@@ -137,13 +138,15 @@ func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 		{"http AI service", "AI_URL", "http://ai.example", "AI_URL"},
 		{"placeholder with a hosted database", "DATABASE_URL", hosted["DATABASE_URL"], "placeholder"},
 		{"placeholder with a second, hosted database host", "DATABASE_URL",
-			"postgres://localhost,db.example/medbill?sslmode=require", "placeholder"},
+			"postgres://localhost,db.example/medbill?sslmode=verify-full&sslrootcert=system", "placeholder"},
 		{"placeholder with a hosted web origin", "WEB_ORIGIN", hosted["WEB_ORIGIN"], "placeholder"},
 		{"placeholder with a hosted AI service", "AI_URL", hosted["AI_URL"], "placeholder"},
 		{"hosted database with TLS off", "DATABASE_URL", "postgres://db.example/medbill?sslmode=disable", "sslmode"},
 		{"hosted database with TLS optional", "DATABASE_URL", "postgres://db.example/medbill", "sslmode"},
 		{"hosted database tried without TLS first", "DATABASE_URL", "postgres://db.example/medbill?sslmode=allow", "sslmode"},
 		{"second database host with TLS off", "DATABASE_URL", "postgres://localhost,db.example/medbill", "sslmode"},
+		{"hosted database without a certificate check", "DATABASE_URL", "postgres://db.example/medbill?sslmode=require", "verify-full"},
+		{"hosted database without a host name check", "DATABASE_URL", "postgres://db.example/medbill?sslmode=verify-ca", "verify-full"},
 		{"one secret for both", "SWEEP_SECRET", publishedSecrets[0], "different"},
 	}
 	for _, tt := range tests {
@@ -164,7 +167,10 @@ func TestHostedAddressesNeedHTTPSAndRealSecrets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkSettings(env, config.ConnConfig)
+			hosted, err := checkSettings(env, config.ConnConfig)
+			if err == nil && hosted != (tt.variable == "hosted") {
+				t.Fatalf("hosted = %v", hosted)
+			}
 			if (tt.refused == "" && err != nil) || (tt.refused != "" && (err == nil || !strings.Contains(err.Error(), tt.refused))) {
 				t.Fatalf("got %v", err)
 			}
@@ -300,5 +306,42 @@ func TestRunningServiceFromSessionToDeletedCase(t *testing.T) {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("the logs contain %q: %s", secret, logs.String())
 		}
+	}
+}
+
+// Local tests create many sessions from one address; a hosted service must not let anyone.
+func TestSessionsAreLimitedWhenHosted(t *testing.T) {
+	t.Setenv("RENDER", "")
+	if got := sessionLimits(false); got != (httpapi.SessionLimits{}) {
+		t.Fatalf("local: got %+v", got)
+	}
+	want := httpapi.SessionLimits{PerVisitorHourly: 10, PerVisitorDaily: 20, PerSiteDaily: 40, TotalDaily: 200}
+	if got := sessionLimits(true); got != want {
+		t.Fatalf("hosted elsewhere: got %+v", got)
+	}
+	t.Setenv("RENDER", "true")
+	want.BehindCloudflare = true
+	if got := sessionLimits(true); got != want {
+		t.Fatalf("hosted on Render: got %+v", got)
+	}
+}
+
+// The owner's address differs from the service's only in the user name and password.
+func TestAHostedAPIRefusesToStartAsTheOwner(t *testing.T) {
+	env := validEnv()
+	env["DATABASE_URL"] = testdb.New(t)
+	env["WEB_ORIGIN"], env["AI_URL"] = "https://web.example", "https://ai.example"
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- run(slog.New(slog.DiscardHandler)) }()
+	select {
+	case err := <-failed:
+		if !errors.Is(err, httpapi.ErrLogin) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the service started")
 	}
 }

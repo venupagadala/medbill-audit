@@ -35,14 +35,22 @@ type Config struct {
 	SweepSecret string
 	Waker       *Waker
 	Log         *slog.Logger
+	Sessions    SessionLimits
+	Commit      string // what is deployed, when the host says
 }
 
 // Server implements the generated contract.ServerInterface.
-type Server struct{ Config }
+type Server struct {
+	Config
+	visitors *visitorLimiter // nil when visitors are not limited
+}
 
 // New returns the API's HTTP handler.
 func New(config Config) http.Handler {
-	s := &Server{config}
+	s := &Server{Config: config}
+	if config.Sessions.PerVisitorHourly > 0 {
+		s.visitors = newVisitorLimiter(config.Sessions)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/sweep", s.sweep)
 	contract.HandlerWithOptions(s, contract.StdHTTPServerOptions{
@@ -120,6 +128,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}()
 
 		header := recorder.Header()
+		if s.Commit != "" {
+			header.Set("X-Commit", s.Commit)
+		}
 		header.Set("Cache-Control", "no-store")
 		header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		header.Set("Referrer-Policy", "no-referrer")

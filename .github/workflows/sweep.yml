@@ -1,0 +1,30 @@
+name: sweep
+# Recovers jobs that a crashed worker left behind, wakes the AI service when work is
+# waiting, and deletes expired data. Does nothing until the repository variable
+# API_URL and the secret SWEEP_SECRET are set (docs/RUNBOOK.md).
+on:
+  schedule:
+    # Hourly. A free service sleeps after 15 quiet minutes and has 750 hours a month
+    # for both services, so calling more often would keep the API awake and use them up.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: sweep
+jobs:
+  sweep:
+    if: vars.API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the sweep
+        env:
+          API_URL: ${{ vars.API_URL }}
+          SWEEP_SECRET: ${{ secrets.SWEEP_SECRET }}
+        # The secret goes through standard input, so that it is in no command line. The long
+        # time limit and the retries cover a sleeping service; sweeping twice is harmless.
+        run: |
+          [[ "$API_URL" == https://* ]] || { echo "API_URL must start with https://"; exit 1; }
+          printf 'Authorization: Bearer %s\n' "$SWEEP_SECRET" |
+            curl --fail --silent --show-error --max-time 120 --retry 3 --retry-all-errors \
+              --header @- --request POST "${API_URL%/}/internal/sweep"

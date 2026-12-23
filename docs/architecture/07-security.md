@@ -36,7 +36,7 @@ More limits are at the top of `services/ai/src/medbill_ai/table.py` and `pdf.py`
 | A harmful PDF | Size, page and time limits; no uploads in the public demo | Chunk 1C |
 | The AI service is compromised | Limited database role: cannot approve, read sessions or change the audit log | Done |
 | Someone else calls the internal endpoints | Secret compared in constant time; calls carry no bill data | Chunks 1B, 2A |
-| Abuse or cost attacks | Request size limits, a case limit per session, a daily model budget | Chunks 1B, 2A |
+| Abuse or cost attacks | Request size limits, a case limit per session, a daily model budget. When hosted, limits on new sessions: per visitor each hour and day, per IPv6 /48 each day, and in total each day. The visitor and /48 counts are forgotten at a restart, so a determined caller can still use up the total. The AI service closes a connection whose request does not fully arrive in time | Chunks 1B, 2A, 2D |
 | Injected web content | Text rendered as plain text; content security policy | Chunk 2B |
 | Leaked secrets | GitHub secret scanning and push protection; secrets only in host settings | Sprint 1 |
 | Vulnerable or tampered dependencies | Lock files, weekly updates, vulnerability scans, pinned CI actions | Sprint 1 |
