@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
 import { Client } from "pg";
 import type { components } from "../src/lib/api/schema";
-import { CONTENT_ID } from "../src/lib/focus";
+import { CONTENT_ID, SAMPLE_AREA_ID } from "../src/lib/focus";
 import { DATABASE_URL, WEB_URL } from "../playwright.config";
 import { audit, bill, eob } from "./sample-results";
 
@@ -24,7 +24,7 @@ type Fixtures = {
   /** Set by a test that makes the page break its own security policy. */
   breaksPolicy: boolean;
   database: Client;
-  /** Opens the sample the way a visitor does. Its data is deleted after the test. */
+  /** Opens the sample the way a visitor does. Every case that the test opens is deleted after it. */
   openCase: () => Promise<string>;
   /** Stores what the AI service would, in the contract's format. */
   saveResults: (caseId: string, results: CaseResults) => Promise<void>;
@@ -48,7 +48,7 @@ export const test = base.extend<Fixtures>({
     });
     await provide(async () => {
       await page.goto(WEB_URL);
-      await page.getByRole("button", { name: /^Check this bill/ }).click();
+      await sampleButton(page).click();
       await page.waitForURL(/\/cases\//);
       return opened.at(-1)!;
     });
@@ -107,6 +107,11 @@ export const test = base.extend<Fixtures>({
     }
   },
 });
+
+/** The button under the first paragraph, which is there once the list has arrived. */
+export function sampleButton(page: Page) {
+  return page.locator(`#${SAMPLE_AREA_ID}`).getByRole("button", { name: /^Check the sample bill/ });
+}
 
 /** Runs the automated accessibility rules in light and in dark mode. */
 export async function expectAccessible(page: Page) {
