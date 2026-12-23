@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HeaderSample } from "./sample";
 import { SectionLink } from "./section-link";
 
@@ -30,6 +30,24 @@ export function HomeHeader() {
   const [isOpen, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const close = () => setOpen(false);
+  const more = useRef<HTMLDivElement>(null);
+
+  // Shows that the phone's menu or message goes on below its edge.
+  useEffect(() => {
+    const strip = more.current!;
+    const box = strip.parentElement!;
+    const update = () => {
+      strip.hidden = box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
+    };
+    const sizes = new ResizeObserver(update);
+    sizes.observe(box);
+    sizes.observe(box.firstElementChild!);
+    box.addEventListener("scroll", update);
+    return () => {
+      sizes.disconnect();
+      box.removeEventListener("scroll", update);
+    };
+  }, []);
 
   function closeOnEscape(event: React.KeyboardEvent) {
     if (event.key !== "Escape" || !isOpen) return;
@@ -64,6 +82,7 @@ export function HomeHeader() {
               <HeaderSample onLead={close} menuButton={menuButton} isMenuOpen={isOpen} />
             </li>
           </ul>
+          <div ref={more} className="more" aria-hidden="true" hidden />
         </nav>
       </div>
     </header>

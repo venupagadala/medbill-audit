@@ -447,7 +447,8 @@ for (const [name, closeMenu] of CLOSINGS) {
       await closeMenu(page);
       const menu = page.getByRole("button", { name: "Menu" });
       await expect(menu).toHaveAttribute("aria-expanded", "false");
-      await expect(headerButton(page)).toBeHidden();
+      // The busy button stays in view until the news comes.
+      await expect(headerButton(page)).toBeInViewport({ ratio: 1 });
       const before = await stillness(page);
 
       if (news === "failure") fail();

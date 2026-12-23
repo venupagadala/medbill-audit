@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, use, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { listSamples, REQUEST_TIMEOUT_MS, type Sample } from "@/lib/api/client";
 import { focusContent, SAMPLE_AREA_ID } from "@/lib/focus";
 import { openSample, type OpenResult } from "@/lib/open-sample";
@@ -180,13 +181,16 @@ function OpenButton({
 /** What happened to a press, shown at the button that was pressed. */
 function Messages({
   place,
-  focusTarget,
+  button,
+  onClose,
   status,
   alert,
 }: {
   place: Place;
-  /** Takes the focus when the pressed message control goes away. */
-  focusTarget: () => HTMLElement | null;
+  /** The button above the message. It takes the focus when a pressed message control goes away. */
+  button: React.RefObject<HTMLButtonElement | null>;
+  /** For a message that covers the page: closes it and places the focus. */
+  onClose?: (dismiss: () => void) => void;
   /** What is shown when there is no news about a press. */
   status?: React.ReactNode;
   /** A failure that is not about a press. */
@@ -198,14 +202,9 @@ function Messages({
   const message = problem ? PROBLEMS[problem] : alert;
 
   function openInNewSession() {
-    focusTarget()?.focus({ preventScroll: true });
+    button.current?.focus({ preventScroll: true });
     forgetToken();
     void open(place);
-  }
-
-  function close() {
-    focusTarget()?.focus({ preventScroll: true });
-    dismiss();
   }
 
   return (
@@ -219,8 +218,8 @@ function Messages({
             Start a new session
           </button>
         )}
-        {problem && place === "header" && (
-          <button type="button" className="button quiet" onClick={close}>
+        {problem && onClose && (
+          <button type="button" className="button quiet" onClick={() => onClose(dismiss)}>
             Close
           </button>
         )}
@@ -287,7 +286,7 @@ export function SampleArea() {
       <div className="slot">
         <Keeper />
         <div>
-          <Messages place="sample" focusTarget={() => button.current} status={status} alert={failure && LIST_FAILURES[failure]} />
+          <Messages place="sample" button={button} status={status} alert={failure && LIST_FAILURES[failure]} />
         </div>
       </div>
     </div>
@@ -308,11 +307,27 @@ export function EndSample() {
       <div className="slot">
         <Keeper />
         <div>
-          <Messages place="end" focusTarget={() => button.current} />
+          <Messages place="end" button={button} />
         </div>
       </div>
     </div>
   );
+}
+
+/** Whether part of an element is in the window with nothing over it. */
+function isInSight(element: Element) {
+  if (!element.checkVisibility()) return false;
+  const { top, bottom, left, right } = element.getBoundingClientRect();
+  const x = (Math.max(left, 0) + Math.min(right, innerWidth)) / 2;
+  const y = (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2;
+  return element.contains(document.elementFromPoint(x, y));
+}
+
+/** The section across the middle of the window, or one above it that can take the focus. Else the content. */
+function sectionInSight() {
+  let section = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("main > *");
+  while (section && !section.matches("[tabindex]")) section = section.previousElementSibling;
+  return section && isInSight(section) ? (section as HTMLElement) : document.querySelector("main")!;
 }
 
 /** The header's button, with its message hanging from it. */
@@ -328,17 +343,29 @@ export function HeaderSample({
   const { opening, failed, isLate } = useSample();
   const button = useRef<HTMLButtonElement>(null);
   const message = useRef<HTMLDivElement>(null);
-  const hasMessage = failed?.place === "header" || (opening === "header" && isLate);
+  // From the press on, so that the button stays in view when a phone's menu closes.
+  const hasMessage = failed?.place === "header" || opening === "header";
 
   // Where the focus was before it came to the message, the section a link led to for example.
   const cameFrom = useRef<HTMLElement>(null);
 
-  // Behind a closed menu the button is about to be hidden again, so the focus goes back to where it
-  // was, or to the menu's button.
-  const focusTarget = () => {
-    if (isMenuOpen || !menuButton.current?.checkVisibility()) return button.current;
-    return cameFrom.current ?? menuButton.current;
-  };
+  // "Close" never scrolls the page, and leaves the focus on something that can be seen.
+  function close(dismiss: () => void) {
+    const menu = menuButton.current!;
+    // Without a Menu button, the header's button stays in view.
+    if (!menu.checkVisibility()) {
+      button.current!.focus({ preventScroll: true });
+      return dismiss();
+    }
+    // Judged with the message gone: what it covered can be seen, and the header may have left the window.
+    flushSync(dismiss);
+    const top = scrollY;
+    const places = [isMenuOpen ? button.current : null, cameFrom.current, menu];
+    const target = places.find((place) => place && isInSight(place)) ?? sectionInSight();
+    target.focus({ preventScroll: true });
+    // A line of the bill that is partly under the answer brings itself into view.
+    scrollTo({ top, behavior: "instant" });
+  }
 
   // The phone's menu can be taller than the room it has. Only it is scrolled: the header stays at the
   // top, and scrolling the page to the message would move what the visitor is reading.
@@ -348,7 +375,7 @@ export function HeaderSample({
     const { top, bottom } = message.current!.getBoundingClientRect();
     const room = menu.getBoundingClientRect();
     menu.scrollTop += Math.max(0, Math.min(bottom - room.bottom, top - room.top));
-  }, [hasMessage, failed]);
+  }, [hasMessage, isLate, failed]);
 
   return (
     <>
@@ -362,7 +389,7 @@ export function HeaderSample({
           if (!from?.closest(".pop")) cameFrom.current = from?.closest("header") ? null : from;
         }}
       >
-        <Messages place="header" focusTarget={focusTarget} />
+        <Messages place="header" button={button} onClose={close} />
       </div>
     </>
   );

@@ -73,7 +73,9 @@ html:has(.home) {
   .site nav li > a:hover { text-decoration: underline; }
   .site nav .try > .button { margin-top: 1rem; width: 100%; }
   .pop p { max-width: 38rem; }
-  .pop.on { margin-top: 1rem; }
+  .pop.on:has(p) { margin-top: 1rem; }
+  .pop .row:empty { margin: 0; }
+  .more { display: none; }
   .pop .row { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .75rem; }
   .pop .button { min-height: 2.75rem; }
 
@@ -85,6 +87,9 @@ html:has(.home) {
     .site:has(.pop.on) nav { max-height: calc(100dvh - 10rem); overflow: auto; }
     .site nav:not(.open):has(.pop.on) { display: block; max-height: min(18rem, 40dvh); }
     .site nav:not(.open):has(.pop.on) li:not(.try) { display: none; }
+    /* A strip over the foot of the box while there is more below. It takes no room and no presses. */
+    .site nav { scroll-padding-bottom: 2.5rem; }
+    .more:not([hidden]) { display: grid; place-items: end center; position: sticky; bottom: -1.25rem; height: 2rem; margin: -2rem -1.25rem 0; padding-bottom: .5rem; background: linear-gradient(transparent, var(--canvas) 75%); pointer-events: none; }
   }
 
   @media (min-width: 54rem) {
@@ -96,7 +101,7 @@ html:has(.home) {
     .site nav li:last-child { margin-left: auto; }
     .site nav .try > .button { margin: 0; width: auto; min-height: 2.75rem; }
     .site li.try { position: relative; display: flex; }
-    .pop.on { position: absolute; top: calc(100% + .75rem); right: 0; width: 22rem; margin: 0; padding: 1rem 1.1rem 1.1rem; background: var(--canvas); border: 1px solid var(--control-border); border-radius: .375rem; box-shadow: 0 8px 20px rgb(0 0 0/.25); }
+    .pop.on:has(p) { position: absolute; top: calc(100% + .75rem); right: 0; width: 22rem; margin: 0; padding: 1rem 1.1rem 1.1rem; background: var(--canvas); border: 1px solid var(--control-border); border-radius: .375rem; box-shadow: 0 8px 20px rgb(0 0 0/.25); }
   }
 
   /* The first screen and the other dark fields */
@@ -301,7 +306,8 @@ html:has(.home) {
   .faq details { border-bottom: 1px solid var(--rule); }
   .faq summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; min-height: 3.5rem; padding-block: .8rem; font-weight: 650; font-size: 1.0625rem; cursor: pointer; list-style: none; }
   .faq summary::-webkit-details-marker { display: none; }
-  .faq summary::after { content: ""; width: .6rem; height: .6rem; margin-right: .3rem; flex: none; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); }
+  .faq summary::after, .more::after { content: ""; width: .6rem; height: .6rem; flex: none; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); }
+  .faq summary::after { margin-right: .3rem; }
   .faq details[open] summary::after { transform: rotate(225deg) translate(-2px, -2px); }
   .faq summary:hover { text-decoration: underline; text-underline-offset: .2em; }
   .faq .answer { padding-bottom: 1.25rem; max-width: 42rem; }
