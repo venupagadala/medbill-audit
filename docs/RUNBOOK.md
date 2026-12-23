@@ -113,7 +113,7 @@ Then search the API's logs for `no client address header`. It must not be there:
 
 ```sql
 WITH s AS (INSERT INTO app.sessions (token_hash, expires_at)
-    VALUES (sha256('memory-test'), now() + interval '1 hour') RETURNING id),
+    VALUES (sha256(gen_random_uuid()::text::bytea), now() + interval '1 hour') RETURNING id),
 c AS (INSERT INTO app.cases (session_id, title) SELECT id, 'memory test' FROM s RETURNING id),
 d AS (INSERT INTO app.documents (case_id, kind, storage_path, content_sha256, page_count)
     SELECT id, kind, path, hash, 1 FROM c, (VALUES
@@ -121,7 +121,11 @@ d AS (INSERT INTO app.documents (case_id, kind, storage_path, content_sha256, pa
 INSERT INTO app.jobs (case_id, kind) SELECT id, 'extract' FROM c;
 ```
 
-The two hashes come from `shasum -a 256 data/samples/er-001/*.pdf`. Run `gh workflow run sweep`, which wakes the AI service, and watch its **Metrics** page: the case should become `ready` and memory should stay well under 512 MB. Then `DELETE FROM app.sessions WHERE token_hash = sha256('memory-test');`.
+The two hashes come from `shasum -a 256 data/samples/er-001/*.pdf`. Run `gh workflow run sweep`, which wakes the AI service, and watch its **Metrics** page: the case should become `ready` and memory should stay well under 512 MB. The session's token is random and is written down nowhere, so nobody can use it. Afterwards, remove the session and its case:
+
+```sql
+DELETE FROM app.sessions WHERE id IN (SELECT session_id FROM app.cases WHERE title = 'memory test');
+```
 
 On 2026-12-22, in a Linux container limited to 512 MB and 0.1 CPU, the service used about 120 MB idle and 170 MB at most.
 
