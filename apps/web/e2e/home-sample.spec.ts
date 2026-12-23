@@ -415,6 +415,34 @@ for (const [name, closeMenu] of CLOSINGS) {
   }
 }
 
+test("Close gives the focus back to Menu, not to a section from an earlier try", async ({ page }) => {
+  await page.route(CASES_URL, (route) => route.abort());
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize(PHONE);
+  await page.goto(WEB_URL);
+  await expect(sampleButton(page)).toBeVisible();
+  const menu = page.getByRole("button", { name: "Menu" });
+  const close = page.getByRole("button", { name: "Close" });
+
+  await press(page, "header");
+  await expect(alert(page, NOT_OPENED)).toBeVisible();
+  await page.getByRole("banner").getByRole("link", { name: "Privacy" }).click();
+  await expect(page).toHaveURL(`${WEB_URL}/#privacy`);
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#privacy")).toBeFocused();
+
+  await press(page, "header");
+  await expect(alert(page, NOT_OPENED)).toBeVisible();
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeFocused();
+});
+
 test("a bill that opens after the visitor went Back does not take them to it", async ({ page, openCase }) => {
   const first = await openCase();
   await page.getByRole("banner").getByRole("link", { name: "medbill-audit" }).click();

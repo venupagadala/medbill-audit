@@ -356,7 +356,8 @@ export function HeaderSample({
         className={hasMessage ? "pop on" : "pop"}
         onFocus={({ relatedTarget }) => {
           const from = relatedTarget as HTMLElement | null;
-          if (!from?.closest("header")) cameFrom.current = from;
+          // Moving within the message changes nothing. From the rest of the header, an older place is forgotten.
+          if (!from?.closest(".pop")) cameFrom.current = from?.closest("header") ? null : from;
         }}
       >
         <Messages place="header" focusTarget={focusTarget} />
