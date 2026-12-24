@@ -63,8 +63,6 @@ html:has(.home) {
   /* Header */
   .site { border-bottom: 1px solid var(--rule); background: var(--canvas); }
   .site .wrap { display: flex; flex-wrap: wrap; align-items: center; min-height: 4rem; column-gap: 2rem; }
-  .brand { display: inline-flex; align-items: center; gap: .6rem; min-height: 2.75rem; font-weight: 720; font-size: 1.125rem; letter-spacing: -.02em; text-decoration: none; }
-  .brand svg { width: 1.6rem; height: 1.9rem; flex: none; }
   .menu-button { display: inline-flex; margin-left: auto; min-height: 2.75rem; padding-inline: .9rem; border: 1px solid var(--control-border); border-radius: .375rem; font-weight: 600; align-items: center; }
   .site nav { display: none; flex: 1 1 100%; padding-block: .25rem 1rem; }
   .site nav.open { display: block; }
