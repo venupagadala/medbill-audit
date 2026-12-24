@@ -66,7 +66,7 @@ export const NOTES = [
     mark: 3,
     title: "Possible high price",
     text: `${IV_HIGH_PRICE} That is not proof of an error, but the hospital can explain it.`,
-    amount: "Not known",
+    amount: "Amount not known",
     sure: "Low",
   },
   {

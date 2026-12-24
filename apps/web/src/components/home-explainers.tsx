@@ -52,7 +52,7 @@ const STEPS = [
   ["You open the sample", "The bill and its insurance statement appear. No account."],
   ["The app reads the line", "Code picks out each value and remembers where it is printed."],
   ["It runs four checks", "Each check asks one question about the bill."],
-  ["You get a note", "It gives the reason, the amount in question and how sure the app is. You decide what to ask."],
+  ["You get a note", "It gives the reason, the amount in question and how sure we are. You decide what to ask."],
 ];
 
 const FIELDS = [

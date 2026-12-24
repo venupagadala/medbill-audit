@@ -47,7 +47,7 @@ html:has(.home) {
   .skip { position: absolute; left: 1rem; top: -5rem; z-index: 50; background: var(--canvas); color: var(--ink); padding: .6rem 1rem; font-weight: 600; }
   .skip:focus { top: .5rem; }
   .display { font-size: min(clamp(2.35rem, 1.35rem + 3.6vw, 4.5rem), 13vw); font-weight: 760; line-height: 1.03; letter-spacing: -.035em; text-wrap: balance; }
-  .title { font-size: clamp(1.75rem, 1.2rem + 1.9vw, 2.75rem); font-weight: 720; line-height: 1.1; letter-spacing: -.025em; text-wrap: balance; }
+  .title { font-size: min(clamp(1.75rem, 1.2rem + 1.9vw, 2.75rem), 15vw); font-weight: 720; line-height: 1.1; letter-spacing: -.025em; text-wrap: balance; }
   .sub { font-size: 1.25rem; font-weight: 680; line-height: 1.3; letter-spacing: -.01em; text-wrap: balance; }
   .lead { font-size: 1.125rem; max-width: 38rem; text-wrap: pretty; }
   .button { display: inline-flex; min-height: 3rem; align-items: center; justify-content: center; gap: .6rem; border: 1px solid var(--action); border-radius: .375rem; padding: .6rem 1.35rem; font-weight: 650; background: var(--action); color: var(--on-action); text-decoration: none; }
@@ -71,7 +71,9 @@ html:has(.home) {
   .site nav li > a:hover { text-decoration: underline; }
   .site nav .try > .button { margin-top: 1rem; width: 100%; }
   .pop p { max-width: 38rem; }
-  .pop.on { margin-top: 1rem; }
+  .pop.on:has(p) { margin-top: 1rem; }
+  .pop .row:empty { margin: 0; }
+  .more { display: none; }
   .pop .row { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .75rem; }
   .pop .button { min-height: 2.75rem; }
 
@@ -83,6 +85,9 @@ html:has(.home) {
     .site:has(.pop.on) nav { max-height: calc(100dvh - 10rem); overflow: auto; }
     .site nav:not(.open):has(.pop.on) { display: block; max-height: min(18rem, 40dvh); }
     .site nav:not(.open):has(.pop.on) li:not(.try) { display: none; }
+    /* A strip over the foot of the box while there is more below. It takes no room and no presses. */
+    .site nav { scroll-padding-bottom: 2.5rem; }
+    .more:not([hidden]) { display: grid; place-items: end center; position: sticky; bottom: -1.25rem; height: 2rem; margin: -2rem -1.25rem 0; padding-bottom: .5rem; background: linear-gradient(transparent, var(--canvas) 75%); pointer-events: none; }
   }
 
   @media (min-width: 54rem) {
@@ -94,7 +99,7 @@ html:has(.home) {
     .site nav li:last-child { margin-left: auto; }
     .site nav .try > .button { margin: 0; width: auto; min-height: 2.75rem; }
     .site li.try { position: relative; display: flex; }
-    .pop.on { position: absolute; top: calc(100% + .75rem); right: 0; width: 22rem; margin: 0; padding: 1rem 1.1rem 1.1rem; background: var(--canvas); border: 1px solid var(--control-border); border-radius: .375rem; box-shadow: 0 8px 20px rgb(0 0 0/.25); }
+    .pop.on:has(p) { position: absolute; top: calc(100% + .75rem); right: 0; width: 22rem; margin: 0; padding: 1rem 1.1rem 1.1rem; background: var(--canvas); border: 1px solid var(--control-border); border-radius: .375rem; box-shadow: 0 8px 20px rgb(0 0 0/.25); }
   }
 
   /* The first screen and the other dark fields */
@@ -170,10 +175,6 @@ html:has(.home) {
 
   @media (max-width: 53.99rem) and (min-height: 38rem) {
     .used .answer-slip { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -2px 10px rgb(0 0 0/.18); }
-  }
-
-  @media (max-width: 53.99rem) {
-    .bill .press { scroll-margin-block: 1rem 15rem; }
   }
 
   .game-foot { margin-top: .75rem; }
@@ -259,13 +260,26 @@ html:has(.home) {
   .nest .inner { border: 2px dashed #8a6a00; background: var(--mark-fill); border-radius: .2rem; padding: .7rem; font-size: .9375rem; }
   .plus { display: grid; grid-template-columns: 3.2rem 1fr auto; gap: .6rem; margin-top: .7rem; padding: .6rem .7rem; font-size: .9375rem; background: var(--mark-chosen); box-shadow: inset 0 1px #18211f, inset 0 -1px #18211f; }
   .price { position: relative; display: grid; gap: .4rem; font-size: .9375rem; }
-  .price b { font-weight: 650; }
+  /* The dashed line breaks where a label stands. */
+  .price b { position: relative; z-index: 1; justify-self: start; font-weight: 650; background: var(--canvas); }
   .price b + .bar { margin-bottom: .7rem; }
   .bar { height: 2.25rem; }
   .bar.full { background: var(--mark-chosen); border: 1px solid #18211f; }
   .bar.sixth { width: 16.667%; background: #b9c6c1; }
   .price::after { content: ""; position: absolute; left: 50%; top: 1.6rem; bottom: 0; border-left: 2px dashed #18211f; }
   .price .limit { position: absolute; left: calc(50% + .6rem); bottom: .4rem; }
+
+  /* No room for the limit's words beside the line: they stand under its lower end. */
+  @container (max-width: 23rem) {
+    .price::after { bottom: 3.6rem; }
+    .price .limit { position: static; margin-top: .6rem; }
+  }
+
+  /* Large text on a small screen: "Duplicate" and "Insurance" keep to one line, under their number. */
+  @media (max-width: 15.5rem) {
+    .check-head { grid-template-columns: minmax(0, 1fr); }
+    .check-head p { grid-column: auto; }
+  }
 
   @supports selector(:has(*)) {
     .stage { display: none; }
@@ -303,7 +317,8 @@ html:has(.home) {
   .faq details { border-bottom: 1px solid var(--rule); }
   .faq summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; min-height: 3.5rem; padding-block: .8rem; font-weight: 650; font-size: 1.0625rem; cursor: pointer; list-style: none; }
   .faq summary::-webkit-details-marker { display: none; }
-  .faq summary::after { content: ""; width: .6rem; height: .6rem; margin-right: .3rem; flex: none; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); }
+  .faq summary::after, .more::after { content: ""; width: .6rem; height: .6rem; flex: none; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); }
+  .faq summary::after { margin-right: .3rem; }
   .faq details[open] summary::after { transform: rotate(225deg) translate(-2px, -2px); }
   .faq summary:hover { text-decoration: underline; text-underline-offset: .2em; }
   .faq .answer { padding-bottom: 1.25rem; max-width: 42rem; }
@@ -388,8 +403,6 @@ html:has(.home) {
     .strip span:nth-child(2), .plus span:nth-child(2) { flex: 1 0 100%; order: -1; }
     .ledger div, .answer-slip dl div { flex-wrap: wrap; }
     .answer-slip dl div { column-gap: .5rem; }
-    .price::after { bottom: 3.6rem; }
-    .price .limit { position: static; margin-top: .6rem; }
     .colgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .colgrid :is(:nth-child(4n + 2), :nth-child(4n + 3)) { display: none; }
     .switch { display: grid; }
