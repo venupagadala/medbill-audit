@@ -1,5 +1,5 @@
+import { Brand } from "./brand";
 import { CmsLink } from "./cms-link";
-import { Brand } from "./home-header";
 import { EndSample } from "./sample";
 import { SectionLink } from "./section-link";
 

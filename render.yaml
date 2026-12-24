@@ -3,16 +3,15 @@
 # blueprint is first created, and "generateValue" is made there.
 #
 # Both start from the repository root, which holds data/samples/ and data/codeset/.
-# Choose the region nearest the database before creating the blueprint; it cannot change later.
+# The region is the database's: us-east-1, North Virginia. It cannot change once the services exist.
 services:
   - type: web
     name: medbill-api
     runtime: go
     plan: free
-    region: oregon
-    # Every commit on main. Branch protection requires the checks there, but not a pull
-    # request; the runbook asks the owner to require one. Not "checksPass": the check of the
-    # live site is a check on the same commit, so each would wait for the other.
+    region: virginia
+    # Every commit on main, which needs a pull request with green checks. Not "checksPass": the
+    # check of the live site is a check on the same commit, so each would wait for the other.
     autoDeployTrigger: commit
     buildCommand: cd services/api && go build -trimpath -o ../../bin/api ./cmd/api
     startCommand: ./bin/api
@@ -36,7 +35,7 @@ services:
     name: medbill-ai
     runtime: python
     plan: free
-    region: oregon
+    region: virginia
     autoDeployTrigger: commit
     buildCommand: uv sync --locked --no-dev --package medbill-ai
     startCommand: uv run --no-sync python -m medbill_ai.main
