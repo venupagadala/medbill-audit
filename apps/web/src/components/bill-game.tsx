@@ -30,17 +30,18 @@ const START: Game = { found: [1], chosen: "bill-6", looked: [], isLast: false, i
 
 /**
  * Scrolls the smallest distance that shows the whole row between the header's message and the answer,
- * where the answer sticks to the foot of the window. A row pressed with a pointer moves only up, out
- * from under the answer.
+ * or the foot of the window where the answer does not stick to it. A row pressed with a pointer moves
+ * only up, out from under a stuck answer.
  */
 function keepRowInView(row: Element, isPointed = false) {
   const slip = row.closest(".game")!.querySelector<HTMLElement>(".answer-slip")!;
-  if (getComputedStyle(slip).position !== "sticky") return;
+  const isStuck = getComputedStyle(slip).position === "sticky";
+  if (isPointed && !isStuck) return;
   const { top, bottom } = row.getBoundingClientRect();
   const message = document.querySelector(".site .pop.on")?.closest("nav");
-  const from = message?.getBoundingClientRect().bottom ?? 0;
+  const from = Math.max(0, message?.getBoundingClientRect().bottom ?? 0);
   // The answer's height, not its place: from far above, it is not yet stuck.
-  const to = innerHeight - slip.offsetHeight;
+  const to = innerHeight - (isStuck ? slip.offsetHeight : 0);
   const by = !isPointed && top < from ? top - from : Math.max(0, Math.min(bottom - to, top - from));
   // At once: the browser's own scroll to the focus follows, and leaves a row that can be seen.
   if (by) scrollBy({ top: by, behavior: "instant" });

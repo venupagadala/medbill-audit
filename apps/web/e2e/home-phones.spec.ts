@@ -107,6 +107,40 @@ for (const [width, height] of [
   });
 }
 
+for (const [width, height, fontSize] of [
+  [320, 640, 16],
+  [390, 600, 16],
+  [320, 640, 32],
+  [390, 844, 32],
+]) {
+  test(`the line that the keyboard is on is whole at ${width} x ${height} with ${fontSize} px text, where no answer sticks`, async ({
+    page,
+  }) => {
+    await open(page, { width, height }, fontSize);
+    const all = await lines(page).all();
+    const expectWhole = async (index: number) => {
+      await expect(all[index]).toBeFocused();
+      const [top, below] = await all[index].evaluate((line) => {
+        const row = line.closest("tr")!.getBoundingClientRect();
+        return [row.top, row.bottom - innerHeight];
+      });
+      expect(top, `top of line ${index}`).toBeGreaterThanOrEqual(-0.5);
+      expect(below, `line ${index} below the window`).toBeLessThanOrEqual(0.5);
+    };
+
+    await sampleButton(page).focus();
+    for (const index of all.keys()) {
+      await page.keyboard.press("Tab");
+      await expectWhole(index);
+    }
+    await page.getByRole("button", { name: "Show all four" }).focus();
+    for (const index of [...all.keys()].reverse()) {
+      await page.keyboard.press("Shift+Tab");
+      await expectWhole(index);
+    }
+  });
+}
+
 /** How many words of an element are broken over two lines. */
 const brokenWords = (element: Locator) =>
   element.evaluate((target) => {
