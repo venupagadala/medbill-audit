@@ -2,7 +2,7 @@
 members = ["contracts/python", "data", "services/ai"]
 
 [dependency-groups]
-dev = ["datamodel-code-generator>=0.30", "mypy>=1.15", "pytest>=8", "ruff>=0.11", "pyyaml>=6"]
+dev = ["datamodel-code-generator>=0.116.0", "mypy>=1.15", "pytest>=8", "ruff>=0.11", "pyyaml>=6"]
 
 [tool.ruff]
 line-length = 100
