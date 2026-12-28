@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx>=0.28", "reportlab>=4"]
+dev = ["httpx>=0.28", "reportlab>=5.2.0"]
 
 [tool.uv.sources]
 medbill-contracts = { workspace = true }

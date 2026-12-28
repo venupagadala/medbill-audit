@@ -2,7 +2,7 @@
 name = "medbill-data"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["medbill-contracts", "reportlab>=4.2"]
+dependencies = ["medbill-contracts", "reportlab>=5.2.0"]
 
 [dependency-groups]
 dev = ["pdfplumber>=0.11"]
